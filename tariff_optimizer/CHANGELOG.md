@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.2.2
+- **Correctif onglet Solaire & Extension** : correction d'un appel `attachTooltip` → `bindTooltips` dans `renderSolarHourlyChart` / `renderSolarMonthlyChart` qui interrompait le rendu du graphique solaire mensuel, du duel des orientations et des infobulles interactives.
+
 ## 1.2.1
 - **Configuration des panneaux solaires déjà installés** : nouvelle étape dédiée dans l'onglet **Solaire & Extension** (`Sud / Est / Ouest kWc` + `Inclinaison °`, persistée dans la config) pour calibrer exactement la météo sur votre installation réelle, afficher le **rendement spécifique (`kWh/kWc/an`)**, et même estimer l'autoconsommation directe existante si aucun capteur onduleur n'est relié.
 - **Clarification du choix de capteurs dans Sources HA** : guide explicite précisant quel type de capteur énergie sélectionner (`total cumulé à vie` recommandé, `journalier`/`annuel` `total_increasing` acceptés, jamais de puissance temps réel `W`) + badges `[cumul]` / `[total]` / `[instantané]` dans les listes déroulantes.

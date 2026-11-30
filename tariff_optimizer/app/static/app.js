@@ -831,13 +831,16 @@
 
     svg += `</svg>`;
     container.innerHTML = svg;
-    attachTooltip(container);
+    bindTooltips(container);
   }
 
   function renderSolarMonthlyChart(sa) {
     const container = $("chart-solar-monthly");
     const pts = sa.monthly_curve;
-    if (!pts || !pts.length) return;
+    if (!pts || !pts.length) {
+      container.innerHTML = `<p class="panel-sub" style="padding: 20px 0;">Aucune donnée mensuelle disponible sur cette période.</p>`;
+      return;
+    }
 
     const hasAdded = sa.added_total_kwp > 0.01;
     $("solar-monthly-legend").innerHTML = `
@@ -853,14 +856,14 @@
     const plotH = H - pad.top - pad.bottom;
 
     const maxKwh = Math.max(100, ...pts.map((p) => p.existing_prod_kwh + p.added_prod_kwh)) * 1.12;
-    const maxEur = Math.max(10, ...pts.map((p) => p.added_net_savings_eur)) * 1.18;
+    const maxEur = Math.max(10, ...pts.map((p) => Math.max(0, p.added_net_savings_eur))) * 1.18;
 
     const slotW = plotW / pts.length;
     const barW = Math.max(12, Math.min(28, slotW * 0.62));
     const yKwh = (v) => pad.top + plotH - (v / maxKwh) * plotH;
     const yEur = (v) => pad.top + plotH - (Math.max(0, v) / maxEur) * plotH;
 
-    let svg = `<svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" role="img" aria-label="Production solaire mensuelle">`;
+    let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Production solaire mensuelle">`;
 
     for (let t = 0; t <= 4; t++) {
       const vK = (maxKwh * t) / 4;
@@ -916,7 +919,7 @@
 
     svg += `</svg>`;
     container.innerHTML = svg;
-    attachTooltip(container);
+    bindTooltips(container);
   }
 
   /* ------------------ Tab 3: Battery & Amortization ------------------ */

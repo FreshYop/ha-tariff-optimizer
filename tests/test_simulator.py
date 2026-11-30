@@ -653,4 +653,19 @@ def test_fastapi_endpoints_end_to_end():
     )
 
 
+def test_frontend_html_ids_and_tooltip_bindings():
+    import re
+
+    static_dir = Path(__file__).resolve().parent.parent / "tariff_optimizer" / "app" / "static"
+    html = (static_dir / "index.html").read_text(encoding="utf-8")
+    js = (static_dir / "app.js").read_text(encoding="utf-8")
+
+    html_ids = set(re.findall(r'id="([^"]+)"', html))
+    js_ids = set(re.findall(r'\$\("([^"]+)"\)', js))
+    assert js_ids - html_ids == set(), f"Missing HTML IDs referenced in app.js: {sorted(js_ids - html_ids)}"
+    assert "attachTooltip(" not in js
+    assert "function bindTooltips(" in js
+
+
+
 
