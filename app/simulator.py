@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Tuple
 
+from app.anomalies import analyze_anomalies
 from app.models import (
     ApplianceBreakdown,
     BatteryAnalysis,
@@ -863,6 +864,9 @@ def run_simulation(
             day_color_map=day_color_map,
         )
 
+    # Nocturnal baseload drift & per-appliance anomaly detection
+    anomaly_analysis = analyze_anomalies(records, avg_kwh_price_eur=best.avg_kwh_price_eur or 0.20)
+
     return SimulationResponse(
         dataset=dataset_summary,
         params=params,
@@ -877,6 +881,7 @@ def run_simulation(
         hourly_profile=hourly_profile,
         top_expensive_days=top_expensive_days,
         battery_analysis=battery_analysis,
+        anomaly_analysis=anomaly_analysis,
     )
 
 

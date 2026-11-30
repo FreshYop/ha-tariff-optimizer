@@ -359,6 +359,66 @@ def test_battery_grid_arbitrage_reduces_tempo_red_cost():
     assert sim_arb.tariffs[0].net_total_eur < sim_solar_only.tariffs[0].net_total_eur
 
 
+def test_anomaly_detector_flags_baseload_drift_and_ignores_ev_heating():
+    from app.anomalies import analyze_anomalies
+
+    records = []
+    # Months 1-3: quiet 200 W standby (+ heavy EV/heating at night that MUST be ignored!)
+    # Month 4: standby jumps to 300 W (+50% drift!)
+    start = datetime(2026, 1, 1, 0, 0)
+    for d in range(120):
+        day_dt = start + timedelta(days=d)
+        standby_kw = 0.30 if d >= 90 else 0.20
+        for h in range(24):
+            ev = 5.0 if (h in (2, 3) and d % 2 == 0) else 0.0
+            heat = 1.5 if (h in (1, 4) and d < 60) else 0.0
+            records.append(
+                HourlyRecord(
+                    timestamp=day_dt.replace(hour=h),
+                    grid_import_kwh=standby_kw + ev + heat,
+                    ev_kwh=ev,
+                    heating_kwh=heat,
+                    freezer_kwh=0.04,
+                )
+            )
+
+    res = analyze_anomalies(records, avg_kwh_price_eur=0.20)
+    assert abs(res.reference_baseload_watts - 200.0) < 5.0
+    assert abs(res.current_baseload_watts - 300.0) < 5.0
+    assert res.baseload_drift_detected is True
+    assert res.baseload_drift_pct > 45.0
+    assert res.extra_drift_cost_eur_per_year > 150.0
+    assert res.has_active_alert is True
+
+
+def test_anomaly_detector_flags_freezer_rolling_spike():
+    from app.anomalies import analyze_anomalies
+
+    records = []
+    start = datetime(2026, 5, 1, 0, 0)
+    for d in range(36):
+        day_dt = start + timedelta(days=d)
+        # Normal freezer = 0.04 kWh/h (~0.96 kWh/day); day 34 spikes to 0.11 kWh/h (~2.64 kWh/day)
+        frz = 0.11 if d == 34 else 0.04
+        for h in range(24):
+            records.append(
+                HourlyRecord(
+                    timestamp=day_dt.replace(hour=h),
+                    grid_import_kwh=0.22 + frz,
+                    freezer_kwh=frz,
+                )
+            )
+
+    res = analyze_anomalies(records, avg_kwh_price_eur=0.20)
+    freezer_anoms = [a for a in res.appliance_anomalies if a.appliance_key == "freezer"]
+    assert len(freezer_anoms) == 1
+    assert freezer_anoms[0].date == "2026-06-04"
+    assert freezer_anoms[0].z_score >= 4.0
+    assert freezer_anoms[0].severity == "critical"
+    assert res.recent_anomalies_count >= 1
+    assert res.has_active_alert is True
+
+
 def test_fastapi_endpoints_end_to_end():
     client = TestClient(app)
     r_status = client.get("/api/status")
@@ -387,4 +447,10 @@ def test_fastapi_endpoints_end_to_end():
     assert payload["battery_analysis"] is not None
     assert len(payload["battery_analysis"]["hourly_profile"]) == 24
     assert len(payload["battery_analysis"]["daily_usage"]) >= 365
+    assert payload["anomaly_analysis"] is not None
+    assert payload["anomaly_analysis"]["baseload_drift_detected"] is True
+    assert any(
+        a["appliance_key"] == "freezer"
+        for a in payload["anomaly_analysis"]["appliance_anomalies"]
+    )
 

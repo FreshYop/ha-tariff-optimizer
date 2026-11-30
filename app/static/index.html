@@ -447,6 +447,73 @@
             </table>
           </div>
         </section>
+
+        <section class="panel" id="anomaly-diagnostic-section">
+          <div class="panel-header">
+            <div>
+              <h2>Diagnostic Veille (Talon Nocturne) &amp; Anomalies Appareils</h2>
+              <p class="panel-sub">Surveille le talon nocturne P10 (01h–05h hors VE/chauffage, alerte si dérive &gt; +15 %) et les dérives journalières par poste (&gt; moyenne 30 j + 2,5σ)</p>
+            </div>
+            <span class="status-pill" id="anomaly-status-pill">Normal</span>
+          </div>
+
+          <div class="kpi-strip" style="margin-bottom: 16px;">
+            <article class="kpi-tile">
+              <span class="kpi-label">Talon nocturne actuel (P10)</span>
+              <strong class="kpi-value mono" id="anom-kpi-current">—</strong>
+              <span class="kpi-sub" id="anom-kpi-ref">—</span>
+            </article>
+            <article class="kpi-tile">
+              <span class="kpi-label">Dérive vs référence</span>
+              <strong class="kpi-value mono" id="anom-kpi-drift">—</strong>
+              <span class="kpi-sub" id="anom-kpi-drift-cost">—</span>
+            </article>
+            <article class="kpi-tile">
+              <span class="kpi-label">Coût annuel estimé des veilles</span>
+              <strong class="kpi-value mono" id="anom-kpi-annual">—</strong>
+              <span class="kpi-sub" id="anom-kpi-annual-kwh">—</span>
+            </article>
+            <article class="kpi-tile">
+              <span class="kpi-label">Anomalies appareils détectées</span>
+              <strong class="kpi-value mono" id="anom-kpi-count">—</strong>
+              <span class="kpi-sub" id="anom-kpi-recent">—</span>
+            </article>
+          </div>
+
+          <div class="two-col-grid">
+            <div>
+              <div class="panel-header" style="margin-bottom: 8px;">
+                <h3 class="sub-heading">Évolution mensuelle du talon nocturne (W)</h3>
+                <div class="chart-legend">
+                  <span class="legend-item"><span class="legend-swatch" style="background:#0d7a5f"></span>Normal</span>
+                  <span class="legend-item"><span class="legend-swatch" style="background:#c42424"></span>Dérive &gt; +15 %</span>
+                </div>
+              </div>
+              <div class="chart-box" id="chart-baseload" style="min-height: 220px;"></div>
+            </div>
+
+            <div>
+              <div class="panel-header" style="margin-bottom: 8px;">
+                <h3 class="sub-heading">Dérives &amp; pics appareils détectés</h3>
+              </div>
+              <div class="table-wrap" style="max-height: 250px; overflow-y: auto;">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Date</th>
+                      <th>Poste</th>
+                      <th class="num">Jour / Moy. 30j</th>
+                      <th class="num">Surplus</th>
+                      <th class="num">Écart</th>
+                      <th>Niveau</th>
+                    </tr>
+                  </thead>
+                  <tbody id="anomalies-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
       </section>
 
       <!-- TAB 3: KVA OPTIMIZATION -->

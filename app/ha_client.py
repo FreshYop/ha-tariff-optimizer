@@ -316,6 +316,48 @@ class HomeAssistantClient:
             ),
         ]
 
+        if sim.anomaly_analysis is not None:
+            anom = sim.anomaly_analysis
+            latest = anom.appliance_anomalies[0].message if anom.appliance_anomalies else None
+            payloads.extend(
+                [
+                    (
+                        "binary_sensor.tariff_optimizer_consumption_anomaly",
+                        {
+                            "state": "on" if anom.has_active_alert else "off",
+                            "attributes": {
+                                "friendly_name": "Tariff Optimizer — Anomalie de consommation",
+                                "device_class": "problem",
+                                "icon": "mdi:alert-circle-outline" if anom.has_active_alert else "mdi:check-circle-outline",
+                                "baseload_watts": anom.current_baseload_watts,
+                                "reference_baseload_watts": anom.reference_baseload_watts,
+                                "baseload_drift_pct": anom.baseload_drift_pct,
+                                "baseload_drift_detected": anom.baseload_drift_detected,
+                                "extra_drift_cost_eur_per_year": anom.extra_drift_cost_eur_per_year,
+                                "recent_anomalies_count": anom.recent_anomalies_count,
+                                "total_anomalies_count": anom.total_anomalies_count,
+                                "latest_anomaly": latest,
+                            },
+                        },
+                    ),
+                    (
+                        "sensor.tariff_optimizer_night_baseload",
+                        {
+                            "state": anom.current_baseload_watts,
+                            "attributes": {
+                                "friendly_name": "Tariff Optimizer — Talon nocturne (P10)",
+                                "unit_of_measurement": "W",
+                                "device_class": "power",
+                                "icon": "mdi:weather-night",
+                                "reference_watts": anom.reference_baseload_watts,
+                                "drift_pct": anom.baseload_drift_pct,
+                                "estimated_annual_cost_eur": anom.estimated_annual_baseload_cost_eur,
+                            },
+                        },
+                    ),
+                ]
+            )
+
         published = []
         async with httpx.AsyncClient(timeout=8.0) as client:
             for eid, body in payloads:
