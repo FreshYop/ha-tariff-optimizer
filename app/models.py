@@ -19,6 +19,8 @@ class TariffDefinition(BaseModel):
     subscriptions_annual: Dict[int, float]
     hc_hours: List[int] = Field(default_factory=list)
     super_hc_hours: List[int] = Field(default_factory=list)
+    hc_windows: List[str] = Field(default_factory=list)
+    super_hc_windows: List[str] = Field(default_factory=list)
     weekend_as_hc: bool = False
     rates: Dict[str, float]
 
@@ -32,6 +34,7 @@ class HourlyRecord(BaseModel):
     freezer_kwh: float = 0.0
     peak_power_kw: Optional[float] = None
     tempo_color: TempoColor = "BLUE"
+    step_minutes: int = Field(default=60, ge=5, le=60)
 
 
 class WhatIfParams(BaseModel):
@@ -67,6 +70,11 @@ class HAConfig(BaseModel):
     solar_export_price_eur: float = 0.10
     days_history: int = 365
     publish_ha_sensors: bool = False
+    med_prm: str = ""
+    med_token: str = ""
+    med_base_url: str = "https://www.myelectricaldata.fr"
+    med_include_production: bool = True
+    med_merge_ha_submeters: bool = True
 
 
 class ApplianceBreakdown(BaseModel):
@@ -157,6 +165,7 @@ class DatasetSummary(BaseModel):
     source: str
     hours_count: int
     days_count: int
+    step_minutes: int = 60
     start_date: str
     end_date: str
     total_import_kwh: float

@@ -580,6 +580,36 @@
             <hr class="divider" />
 
             <div>
+              <h3 class="sub-heading">Connecteur MyElectricalData / Linky (courbe 30 min)</h3>
+              <p class="field-hint" style="margin-bottom: 10px;">Récupère automatiquement votre courbe de charge Enedis au pas de 30 min (avec cache local incrémental) pour un calcul exact des créneaux HC en demi-heure (ex. 22h30–06h30).</p>
+              <div class="control-row-2">
+                <div class="control-group">
+                  <label class="field-label" for="cfg-med-prm">PRM / PDL Linky (14 chiffres)</label>
+                  <input type="text" id="cfg-med-prm" class="text-input mono" placeholder="12345678901234" maxlength="20" />
+                </div>
+                <div class="control-group">
+                  <label class="field-label" for="cfg-med-token">Token MyElectricalData</label>
+                  <input type="password" id="cfg-med-token" class="text-input" placeholder="Jeton API MyElectricalData" />
+                </div>
+              </div>
+              <label class="checkbox-row" for="cfg-med-prod">
+                <input type="checkbox" id="cfg-med-prod" checked />
+                <span>Inclure la courbe d'injection solaire Linky (production)</span>
+              </label>
+              <label class="checkbox-row" for="cfg-med-merge">
+                <input type="checkbox" id="cfg-med-merge" checked />
+                <span>Fusionner avec les sous-compteurs Home Assistant (VE, chauffage, congélateur)</span>
+              </label>
+              <div class="btn-row" style="margin-top: 10px;">
+                <button type="button" class="btn btn-primary" id="btn-med-sync">Synchroniser Linky (30 min)</button>
+                <button type="button" class="btn btn-text" id="btn-med-clear">Vider le cache local</button>
+              </div>
+              <p class="feedback-line" id="med-feedback"></p>
+            </div>
+
+            <hr class="divider" />
+
+            <div>
               <h3 class="sub-heading">Import CSV Enedis (fallback 30 min)</h3>
               <p class="field-hint" style="margin-bottom: 10px;">Importez un export de courbe de charge depuis votre espace client Enedis si votre historique HA a moins d'un an.</p>
               <div class="upload-row">

@@ -380,9 +380,8 @@ async def parse_enedis_csv(
 
     is_watts = "w" in val_col.lower() and "kwh" not in val_col.lower()
 
-    hourly_import: Dict[datetime, List[float]] = {}
-    hourly_export: Dict[datetime, float] = {}
-    hourly_peak_kw: Dict[datetime, float] = {}
+    parsed_rows: List[Tuple[datetime, float, float]] = []
+    has_half_hours = False
 
     for row in reader:
         raw_dt = (row.get(date_col) or "").strip()
@@ -397,43 +396,61 @@ async def parse_enedis_csv(
         dt = _parse_flexible_datetime(raw_dt)
         if dt is None:
             continue
-        hour_dt = dt.replace(minute=0, second=0, microsecond=0)
 
-        # Detect 30-min power in Watts (Enedis load curve gives average power in W per 30-min step)
-        if is_watts or val > 50.0:
-            kw = val / 1000.0
-            hourly_import.setdefault(hour_dt, []).append(kw)
-            hourly_peak_kw[hour_dt] = max(hourly_peak_kw.get(hour_dt, 0.0), kw)
-        else:
-            hourly_import.setdefault(hour_dt, []).append(val)
-            hourly_peak_kw[hour_dt] = max(hourly_peak_kw.get(hour_dt, 0.0), val)
+        if dt.minute == 30:
+            has_half_hours = True
 
+        exp_raw = 0.0
         if export_col and row.get(export_col):
             try:
-                exp_v = float(row[export_col].strip().replace(",", "."))
-                exp_kwh = (exp_v / 1000.0) * 0.5 if exp_v > 50.0 else exp_v
-                hourly_export[hour_dt] = hourly_export.get(hour_dt, 0.0) + max(0.0, exp_kwh)
+                exp_raw = max(0.0, float(row[export_col].strip().replace(",", ".")))
             except ValueError:
-                pass
+                exp_raw = 0.0
 
-    if not hourly_import:
-        raise ValueError("Aucune donnée horaire valide extraite du fichier CSV.")
+        parsed_rows.append((dt, max(0.0, val), exp_raw))
 
-    sorted_hours = sorted(hourly_import.keys())
-    tempo_cal = await tempo_service.get_calendar([dt.date() for dt in sorted_hours], allow_remote=True)
+    if not parsed_rows:
+        raise ValueError("Aucune donnée valide extraite du fichier CSV.")
+
+    step_minutes = 30 if has_half_hours else 60
+    dt_hours = step_minutes / 60.0
+
+    slot_import: Dict[datetime, float] = {}
+    slot_export: Dict[datetime, float] = {}
+    slot_peak_kw: Dict[datetime, float] = {}
+
+    for dt, val, exp_raw in parsed_rows:
+        bucket_min = 30 if (has_half_hours and dt.minute >= 30) else 0
+        slot_dt = dt.replace(minute=bucket_min, second=0, microsecond=0)
+
+        if is_watts or val > 50.0:
+            kw = val / 1000.0
+            kwh = kw * dt_hours
+        else:
+            kwh = val
+            kw = val / dt_hours
+
+        slot_import[slot_dt] = slot_import.get(slot_dt, 0.0) + kwh
+        slot_peak_kw[slot_dt] = max(slot_peak_kw.get(slot_dt, 0.0), kw)
+
+        if exp_raw > 0.0:
+            exp_kwh = (exp_raw / 1000.0) * dt_hours if (is_watts or exp_raw > 50.0) else exp_raw
+            slot_export[slot_dt] = slot_export.get(slot_dt, 0.0) + exp_kwh
+
+    sorted_slots = sorted(slot_import.keys())
+    tempo_cal = await tempo_service.get_calendar([dt.date() for dt in sorted_slots], allow_remote=True)
 
     records: List[HourlyRecord] = []
-    for dt in sorted_hours:
-        vals = hourly_import[dt]
-        # If multiple sub-hourly W samples (e.g. 2 x 30 min), average kW = kWh for that hour
-        kwh = (sum(vals) / len(vals)) if (is_watts or len(vals) > 1 and max(vals) > 0.0) else sum(vals)
+    for dt in sorted_slots:
+        kwh = slot_import[dt]
         records.append(
             HourlyRecord(
                 timestamp=dt,
                 grid_import_kwh=round(max(0.0, kwh), 4),
-                grid_export_kwh=round(hourly_export.get(dt, 0.0), 4),
-                peak_power_kw=round(hourly_peak_kw.get(dt, kwh), 3),
+                grid_export_kwh=round(slot_export.get(dt, 0.0), 4),
+                peak_power_kw=round(slot_peak_kw.get(dt, kwh / dt_hours), 3),
                 tempo_color=tempo_cal.get(dt.date().isoformat(), "BLUE"),
+                step_minutes=step_minutes,
             )
         )
     return records
