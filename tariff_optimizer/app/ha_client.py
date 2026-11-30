@@ -61,6 +61,72 @@ def save_ha_config(data_dir: Path, config: HAConfig) -> None:
     config_file.write_text(config.model_dump_json(indent=2), encoding="utf-8")
 
 
+ENERGY_UNITS = {"kWh", "Wh", "MWh"}
+POWER_UNITS = {"W", "kW", "VA", "kVA"}
+ENERGY_LTS_STATE_CLASSES = {"total_increasing", "total"}
+POWER_LTS_STATE_CLASSES = {"measurement"}
+
+
+def classify_compatible_entities(
+    states: List[Dict[str, Any]],
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """
+    Filters Home Assistant states down to strictly compatible energy and power sensors:
+      - Only `sensor.*` entities (excludes helpers/binary_sensors/automations and our own sensors).
+      - Energy: device_class == 'energy' or unit in {kWh, Wh, MWh}; flags LTS compatibility
+        (state_class in {'total_increasing', 'total'}).
+      - Power: device_class in {'power', 'apparent_power'} or unit in {W, kW, VA, kVA};
+        flags LTS compatibility (state_class == 'measurement').
+    Sorted with LTS-compatible sensors first, then alphabetically by friendly name.
+    """
+    energy_entities: List[Dict[str, Any]] = []
+    power_entities: List[Dict[str, Any]] = []
+
+    for st in states:
+        eid = str(st.get("entity_id") or "")
+        if not eid.startswith("sensor.") or eid.startswith("sensor.tariff_optimizer_"):
+            continue
+        attrs = st.get("attributes") or {}
+        dc = attrs.get("device_class") or ""
+        unit = str(attrs.get("unit_of_measurement") or "")
+        state_class = str(attrs.get("state_class") or "")
+        friendly = str(attrs.get("friendly_name") or eid)
+        raw_state = str(st.get("state") or "")
+
+        is_energy = dc == "energy" or unit in ENERGY_UNITS
+        is_power = (not is_energy) and (dc in ("power", "apparent_power") or unit in POWER_UNITS)
+
+        if is_energy:
+            energy_entities.append(
+                {
+                    "entity_id": eid,
+                    "name": friendly,
+                    "unit": unit,
+                    "state": raw_state,
+                    "state_class": state_class,
+                    "device_class": dc,
+                    "lts_compatible": state_class in ENERGY_LTS_STATE_CLASSES,
+                }
+            )
+        elif is_power:
+            power_entities.append(
+                {
+                    "entity_id": eid,
+                    "name": friendly,
+                    "unit": unit,
+                    "state": raw_state,
+                    "state_class": state_class,
+                    "device_class": dc,
+                    "lts_compatible": state_class in POWER_LTS_STATE_CLASSES,
+                }
+            )
+
+    sort_key = lambda x: (not x["lts_compatible"], x["name"].lower(), x["entity_id"])
+    energy_entities.sort(key=sort_key)
+    power_entities.sort(key=sort_key)
+    return energy_entities, power_entities
+
+
 class HomeAssistantClient:
     """Connects to Home Assistant REST & WebSocket APIs for Long-Term Statistics and sensor publishing."""
 
@@ -101,24 +167,15 @@ class HomeAssistantClient:
                 states_resp.raise_for_status()
                 states = states_resp.json()
 
-            energy_entities = []
-            power_entities = []
-            for st in states:
-                eid = st.get("entity_id", "")
-                attrs = st.get("attributes", {})
-                dc = attrs.get("device_class")
-                unit = attrs.get("unit_of_measurement", "")
-                friendly = attrs.get("friendly_name", eid)
-                if dc == "energy" or unit in ("kWh", "Wh"):
-                    energy_entities.append({"entity_id": eid, "name": friendly, "unit": unit})
-                elif dc == "power" or unit in ("W", "kW", "VA"):
-                    power_entities.append({"entity_id": eid, "name": friendly, "unit": unit})
-
-            energy_entities.sort(key=lambda x: x["entity_id"])
-            power_entities.sort(key=lambda x: x["entity_id"])
+            energy_entities, power_entities = classify_compatible_entities(states)
+            lts_energy_count = sum(1 for e in energy_entities if e["lts_compatible"])
+            lts_power_count = sum(1 for e in power_entities if e["lts_compatible"])
             return {
                 "connected": True,
-                "message": "Connexion Home Assistant établie avec succès.",
+                "message": (
+                    f"Connecté à Home Assistant : {lts_energy_count} capteurs énergie LTS "
+                    f"({len(energy_entities)} au total) et {lts_power_count} capteurs puissance."
+                ),
                 "energy_entities": energy_entities,
                 "power_entities": power_entities,
             }
@@ -201,6 +258,7 @@ class HomeAssistantClient:
         for role, eid in entity_map.items():
             unit = units.get(eid, "")
             is_wh = unit == "Wh"
+            is_mwh = unit == "MWh"
             is_w = unit in ("W", "VA")
             for pt in stats_by_entity.get(eid, []):
                 start_val = pt.get("start")
@@ -224,7 +282,8 @@ class HomeAssistantClient:
                 else:
                     val = pt.get("change")
                     if val is not None:
-                        kwh = float(val) / 1000.0 if is_wh else float(val)
+                        raw_f = float(val)
+                        kwh = raw_f / 1000.0 if is_wh else (raw_f * 1000.0 if is_mwh else raw_f)
                         bucket[role] = max(0.0, kwh)
 
         if not buckets:

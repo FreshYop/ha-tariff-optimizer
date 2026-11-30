@@ -59,12 +59,12 @@ class WhatIfParams(BaseModel):
 class HAConfig(BaseModel):
     ha_url: str = ""
     ha_token: str = ""
-    grid_import_entity: str = "sensor.pince_reseau_soutirage_kwh"
-    grid_export_entity: str = "sensor.pince_reseau_injection_kwh"
-    ev_entity: str = "sensor.pince_ve_kwh"
-    heating_entity: str = "sensor.pince_chauffage_kwh"
-    freezer_entity: str = "sensor.pince_congelateur_kwh"
-    power_peak_entity: str = "sensor.pince_reseau_puissance_w"
+    grid_import_entity: str = ""
+    grid_export_entity: str = ""
+    ev_entity: str = ""
+    heating_entity: str = ""
+    freezer_entity: str = ""
+    power_peak_entity: str = ""
     current_tariff_id: str = "edf_bleu_base"
     subscribed_kva: int = 9
     solar_export_price_eur: float = 0.10

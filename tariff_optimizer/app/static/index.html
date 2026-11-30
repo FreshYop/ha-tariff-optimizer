@@ -41,6 +41,11 @@
 
     <!-- Main Content -->
     <main class="main-content">
+      <div id="demo-ha-banner" class="info-banner hidden" role="status">
+        <span>Vous visualisez actuellement le jeu de données de démonstration. Sélectionnez vos capteurs Home Assistant pour analyser votre consommation réelle.</span>
+        <button type="button" class="btn btn-primary" id="btn-banner-setup" style="height: 30px; font-size: 12px;">Sélectionner mes capteurs →</button>
+      </div>
+
       <!-- TAB 1: COMPARE & WHAT-IF -->
       <section class="tab-panel active" id="panel-compare" role="tabpanel">
         <!-- Executive KPI Strip -->
@@ -574,53 +579,86 @@
           <section class="panel">
             <div class="panel-header">
               <div>
-                <h2>Connexion Home Assistant (Long-Term Statistics)</h2>
-                <p class="panel-sub">Lit directement l'historique horaire via <code>recorder/statistics_during_period</code></p>
+                <h2>Capteurs Home Assistant (Long-Term Statistics)</h2>
+                <p class="panel-sub">Listes déroulantes filtrées automatiquement sur vos capteurs énergie (<code>kWh/Wh</code>) et puissance (<code>W/kW</code>) compatibles.</p>
               </div>
+              <span class="status-pill" id="ha-conn-badge">Non chargé</span>
             </div>
 
             <form id="ha-config-form" class="form-stack">
+              <details id="ha-advanced-conn" class="advanced-box" open>
+                <summary id="ha-conn-summary">Paramètres de connexion Home Assistant (URL / Jeton)</summary>
+                <div class="control-row-2" style="margin-top: 10px;">
+                  <div class="control-group" style="margin-bottom: 0;">
+                    <label class="field-label" for="cfg-ha-url">URL Home Assistant (vide si App HA)</label>
+                    <input type="text" id="cfg-ha-url" class="text-input" placeholder="http://homeassistant.local:8123" />
+                  </div>
+                  <div class="control-group" style="margin-bottom: 0;">
+                    <label class="field-label" for="cfg-ha-token">Jeton d'accès longue durée</label>
+                    <input type="password" id="cfg-ha-token" class="text-input" placeholder="Auto via SUPERVISOR_TOKEN" />
+                  </div>
+                </div>
+              </details>
+
+              <!-- Entity Search & LTS Filter Toolbar -->
+              <div class="entity-filter-bar">
+                <div class="entity-filter-row">
+                  <input
+                    type="search"
+                    id="entity-search-filter"
+                    class="text-input"
+                    placeholder="Filtrer les listes (ex. pince, linky, shelly, ve, pac, solaire)..."
+                    aria-label="Filtrer les entités compatibles"
+                  />
+                  <button type="button" class="btn btn-secondary" id="btn-ha-test" title="Recharger la liste des entités depuis Home Assistant">↻ Rafraîchir</button>
+                </div>
+                <label class="checkbox-row" for="chk-lts-only" style="margin-top: 6px;">
+                  <input type="checkbox" id="chk-lts-only" checked />
+                  <span>Uniquement les capteurs compatibles Long-Term Statistics (<code>total_increasing</code> / <code>measurement</code>)</span>
+                </label>
+              </div>
+
+              <div class="control-group">
+                <label class="field-label" for="cfg-import">Soutirage réseau global — <strong>obligatoire</strong> (kWh / Wh)</label>
+                <select id="cfg-import" class="select-input">
+                  <option value="">-- Sélectionner un capteur énergie --</option>
+                </select>
+              </div>
+
+              <div class="control-group">
+                <label class="field-label" for="cfg-export">Injection solaire réseau — optionnel (kWh / Wh)</label>
+                <select id="cfg-export" class="select-input">
+                  <option value="">-- Aucun (désactivé) --</option>
+                </select>
+              </div>
+
               <div class="control-row-2">
                 <div class="control-group">
-                  <label class="field-label" for="cfg-ha-url">URL Home Assistant (vide si Add-on)</label>
-                  <input type="text" id="cfg-ha-url" class="text-input" placeholder="http://homeassistant.local:8123" />
+                  <label class="field-label" for="cfg-ev">Véhicule Électrique — optionnel</label>
+                  <select id="cfg-ev" class="select-input">
+                    <option value="">-- Aucun (désactivé) --</option>
+                  </select>
                 </div>
                 <div class="control-group">
-                  <label class="field-label" for="cfg-ha-token">Jeton d'accès longue durée</label>
-                  <input type="password" id="cfg-ha-token" class="text-input" placeholder="Auto via SUPERVISOR_TOKEN en Add-on" />
+                  <label class="field-label" for="cfg-heating">Chauffage — optionnel</label>
+                  <select id="cfg-heating" class="select-input">
+                    <option value="">-- Aucun (désactivé) --</option>
+                  </select>
                 </div>
               </div>
 
               <div class="control-row-2">
                 <div class="control-group">
-                  <label class="field-label" for="cfg-import">Entité soutirage réseau (kWh / Wh)</label>
-                  <input type="text" id="cfg-import" class="text-input mono" list="energy-entities-list" />
+                  <label class="field-label" for="cfg-freezer">Congélateur — optionnel</label>
+                  <select id="cfg-freezer" class="select-input">
+                    <option value="">-- Aucun (désactivé) --</option>
+                  </select>
                 </div>
                 <div class="control-group">
-                  <label class="field-label" for="cfg-export">Entité injection solaire (optionnel)</label>
-                  <input type="text" id="cfg-export" class="text-input mono" list="energy-entities-list" />
-                </div>
-              </div>
-
-              <div class="control-row-2">
-                <div class="control-group">
-                  <label class="field-label" for="cfg-ev">Entité Véhicule Électrique</label>
-                  <input type="text" id="cfg-ev" class="text-input mono" list="energy-entities-list" />
-                </div>
-                <div class="control-group">
-                  <label class="field-label" for="cfg-heating">Entité Chauffage</label>
-                  <input type="text" id="cfg-heating" class="text-input mono" list="energy-entities-list" />
-                </div>
-              </div>
-
-              <div class="control-row-2">
-                <div class="control-group">
-                  <label class="field-label" for="cfg-freezer">Entité Congélateur</label>
-                  <input type="text" id="cfg-freezer" class="text-input mono" list="energy-entities-list" />
-                </div>
-                <div class="control-group">
-                  <label class="field-label" for="cfg-peak">Entité Puissance instantanée (W / kW)</label>
-                  <input type="text" id="cfg-peak" class="text-input mono" list="power-entities-list" />
+                  <label class="field-label" for="cfg-peak">Puissance instantanée réseau — optionnel (W / kW)</label>
+                  <select id="cfg-peak" class="select-input">
+                    <option value="">-- Aucun (estimation via kWh) --</option>
+                  </select>
                 </div>
               </div>
 
@@ -629,17 +667,11 @@
                 <input type="number" id="cfg-days" min="30" max="1095" value="365" class="text-input mono" style="max-width: 140px;" />
               </div>
 
-              <datalist id="energy-entities-list"></datalist>
-              <datalist id="power-entities-list"></datalist>
-
               <div class="btn-row">
-                <button type="button" class="btn btn-secondary" id="btn-ha-test">Tester &amp; lister les entités</button>
                 <button type="submit" class="btn btn-secondary" id="btn-ha-save">Enregistrer</button>
-                <button type="button" class="btn btn-primary" id="btn-ha-sync">Synchroniser depuis HA</button>
-              </div>
-              <div class="btn-row">
-                <button type="button" class="btn btn-secondary" id="btn-ha-publish">Publier capteurs synthèse dans HA</button>
-                <button type="button" class="btn btn-text" id="btn-load-demo">Recharger jeu de démo</button>
+                <button type="button" class="btn btn-primary" id="btn-ha-sync">Enregistrer &amp; Synchroniser</button>
+                <button type="button" class="btn btn-secondary" id="btn-ha-publish">Publier capteurs dans HA</button>
+                <button type="button" class="btn btn-text" id="btn-load-demo">Jeu de démo</button>
               </div>
               <p class="feedback-line" id="ha-feedback"></p>
             </form>

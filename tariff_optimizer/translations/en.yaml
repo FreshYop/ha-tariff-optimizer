@@ -1,0 +1,48 @@
+configuration:
+  current_tariff_id:
+    name: Current electricity contract
+    description: Reference offer used to compute potential annual savings.
+  subscribed_kva:
+    name: Subscribed power (kVA)
+    description: Current Linky meter power tier (6, 9, 12, or 15 kVA).
+  solar_export_price_eur:
+    name: Solar export feed-in price (€/kWh)
+    description: Surplus export buyback rate (e.g. 0.10 or 0.04, set 0 if self-consumption only).
+  days_history:
+    name: History depth (days)
+    description: Number of days to fetch from Home Assistant Long-Term Statistics (365 recommended).
+  publish_ha_sensors:
+    name: Publish summary sensors to Home Assistant
+    description: Creates best offer, annual savings, optimal kVA, and anomaly binary sensor entities.
+  grid_import_entity:
+    name: Grid import energy entity (optional here)
+    description: Leave blank to pick from filtered dropdowns inside the Web UI (HA Sources tab).
+  grid_export_entity:
+    name: Solar export energy entity (optional here)
+    description: Selectable via filtered dropdown inside the Web UI.
+  ev_entity:
+    name: EV charger energy entity (optional here)
+    description: Selectable via filtered dropdown inside the Web UI.
+  heating_entity:
+    name: Heating energy entity (optional here)
+    description: Selectable via filtered dropdown inside the Web UI.
+  freezer_entity:
+    name: Freezer energy entity (optional here)
+    description: Selectable via filtered dropdown inside the Web UI.
+  power_peak_entity:
+    name: Instantaneous grid power entity (optional here)
+    description: Selectable via filtered dropdown inside the Web UI (W / kW sensors).
+  med_prm:
+    name: Linky PRM / PDL (MyElectricalData)
+    description: Optional 14-digit meter ID to fetch 30-min Enedis load curves.
+  med_token:
+    name: MyElectricalData API Token
+    description: Optional MyElectricalData API token.
+  med_include_production:
+    name: Include Linky solar production curve
+    description: Also fetch 30-min solar export curve from MyElectricalData.
+  med_merge_ha_submeters:
+    name: Merge Linky curve with HA sub-meters
+    description: Combines 30-min Linky grid data with hourly Home Assistant sub-meters.
+network:
+  8099/tcp: Direct Web UI port (optional, Ingress is recommended)
