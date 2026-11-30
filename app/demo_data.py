@@ -92,8 +92,11 @@ def generate_realistic_demo_dataset(days: int = 365, seed: int = 42) -> List[Hou
             peak_kw = 2.0 + 3.4 * summer_factor
             solar_prod = max(0.0, peak_kw * bell * daily_cloud[d_iso] * rng.uniform(0.90, 1.08))
 
-        # 2. Freezer (steady ~40W average with slight summer increase)
+        # 2. Freezer (steady ~40W average with slight summer increase + 2-day realistic defrost/door-ajar event)
         freezer_kwh = (0.036 + 0.012 * summer_factor) * rng.uniform(0.85, 1.15)
+        days_from_end = (end_dt.date() - ts.date()).days
+        if days_from_end in (6, 7):
+            freezer_kwh *= 2.35  # Realistic frost / door-seal anomaly (~+1.1 kWh/day)
 
         # 3. Heating (heat pump / electric radiators, active when winter_factor > 0.32)
         heating_kwh = 0.0
@@ -114,7 +117,9 @@ def generate_realistic_demo_dataset(days: int = 365, seed: int = 42) -> List[Hou
         ev_kwh = ev_schedule.get(ts, 0.0)
 
         # 5. Household baseload + appliances (cooking, laundry, water heater, home server)
-        baseload = 0.22 + rng.uniform(-0.03, 0.04)  # Home lab, box, VMC, fridge, standby
+        # Subtle +55W standby drift in the last 30 days (e.g. forgotten server/dehumidifier) for demo diagnostics
+        standby_drift = 0.055 if days_from_end < 30 else 0.0
+        baseload = 0.22 + standby_drift + rng.uniform(-0.03, 0.04)  # Home lab, box, VMC, fridge, standby
         activity = 0.0
         if h in (7, 8):
             activity += rng.uniform(0.25, 0.65)

@@ -66,7 +66,10 @@
     if (state.simulation) {
       if (target === "compare") renderMonthlyChart(state.simulation);
       if (target === "battery") renderBatteryTab(state.simulation);
-      if (target === "appliances") renderHourlyChart(state.simulation);
+      if (target === "appliances") {
+        renderHourlyChart(state.simulation);
+        renderAnomaliesTab(state.simulation);
+      }
     }
   }
 
@@ -143,6 +146,7 @@
     renderBatteryTab(sim);
     renderAppliancesTab(sim);
     renderHourlyChart(sim);
+    renderAnomaliesTab(sim);
     renderExpensiveDays(sim);
     renderKvaTable(sim);
   }
@@ -822,6 +826,128 @@
     });
 
     container.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Utilisation quotidienne de la batterie sur 365 jours">${grid}${bars}${labels}</svg>`;
+    bindTooltips(container);
+  }
+
+  /* ------------------ Anomaly & Nocturnal Baseload Diagnostics ------------------ */
+  function renderAnomaliesTab(sim) {
+    const anom = sim.anomaly_analysis;
+    if (!anom) return;
+
+    const pill = $("anomaly-status-pill");
+    if (anom.has_active_alert) {
+      pill.textContent = "Alerte détectée";
+      pill.style.background = "#fdecec";
+      pill.style.color = "#c42424";
+    } else {
+      pill.textContent = "Veille maîtrisée";
+      pill.style.background = "#e7f5f0";
+      pill.style.color = "#0d7a5f";
+    }
+
+    $("anom-kpi-current").textContent = `${fmtNum(anom.current_baseload_watts, 0)} W`;
+    $("anom-kpi-ref").textContent = `Référence historique : ${fmtNum(anom.reference_baseload_watts, 0)} W`;
+
+    const driftEl = $("anom-kpi-drift");
+    driftEl.textContent = `${anom.baseload_drift_pct > 0 ? "+" : ""}${fmtNum(anom.baseload_drift_pct, 1)} %`;
+    driftEl.className = `kpi-value mono ${anom.baseload_drift_detected ? "text-crimson" : "text-emerald"}`;
+    $("anom-kpi-drift-cost").textContent = anom.baseload_drift_detected
+      ? `Surcoût estimé : +${fmtEurExact(anom.extra_drift_cost_eur_per_year)} / an`
+      : "Sous le seuil d'alerte (+15 %)";
+
+    $("anom-kpi-annual").textContent = `${fmtEur(anom.estimated_annual_baseload_cost_eur)} / an`;
+    $("anom-kpi-annual-kwh").textContent = `${fmtNum(anom.estimated_annual_baseload_kwh, 0)} kWh/an de consommation de fond`;
+
+    $("anom-kpi-count").textContent = `${anom.total_anomalies_count}`;
+    $("anom-kpi-recent").textContent =
+      anom.recent_anomalies_count > 0
+        ? `Dont ${anom.recent_anomalies_count} sur les 14 derniers jours`
+        : "Aucune anomalie sur les 14 derniers jours";
+
+    renderBaseloadChart(anom);
+
+    const tbody = $("anomalies-tbody");
+    if (!anom.appliance_anomalies.length) {
+      tbody.innerHTML = `<tr><td colspan="6" class="text-muted">Aucune dérive appareil significative (&gt; moyenne 30 j + 2,5σ) détectée sur la période.</td></tr>`;
+    } else {
+      tbody.innerHTML = anom.appliance_anomalies
+        .map((a) => {
+          const sevCls = a.severity === "critical" ? "badge-red" : "badge-white";
+          const sevTxt = a.severity === "critical" ? "Critique" : "Attention";
+          return `
+            <tr>
+              <td class="mono">${a.date}</td>
+              <td><strong>${escapeHtml(a.appliance_label)}</strong></td>
+              <td class="num">${fmtNum(a.daily_kwh, 2)} / ${fmtNum(a.rolling_mean_kwh, 2)} kWh</td>
+              <td class="num text-crimson">+${fmtNum(a.excess_kwh, 2)} kWh</td>
+              <td class="num">${fmtNum(a.z_score, 1)}σ</td>
+              <td><span class="badge ${sevCls}">${sevTxt}</span></td>
+            </tr>
+          `;
+        })
+        .join("");
+    }
+  }
+
+  function renderBaseloadChart(anom) {
+    const container = $("chart-baseload");
+    const pts = anom.monthly_baseload;
+    if (!pts.length) {
+      container.innerHTML = "";
+      return;
+    }
+
+    const W = 500;
+    const H = 220;
+    const pad = { top: 18, right: 16, bottom: 30, left: 48 };
+    const plotW = W - pad.left - pad.right;
+    const plotH = H - pad.top - pad.bottom;
+
+    const maxW = Math.max(
+      100,
+      Math.ceil(Math.max(...pts.map((p) => p.p10_watts), anom.reference_baseload_watts * 1.25) / 50) * 50
+    );
+    const yS = (w) => pad.top + plotH - (w / maxW) * plotH;
+    const stepW = plotW / pts.length;
+    const barW = Math.min(26, stepW * 0.58);
+
+    let grid = "";
+    for (let i = 0; i <= 4; i++) {
+      const val = (maxW * i) / 4;
+      const y = yS(val);
+      grid += `
+        <line x1="${pad.left}" y1="${y}" x2="${W - pad.right}" y2="${y}" stroke="#ecece5" stroke-width="1"/>
+        <text x="${pad.left - 6}" y="${y + 4}" text-anchor="end" fill="#788291" font-size="10.5" font-family="JetBrains Mono, monospace">${Math.round(val)} W</text>
+      `;
+    }
+
+    // Reference & +15% threshold lines
+    const refY = yS(anom.reference_baseload_watts);
+    const alertY = yS(anom.reference_baseload_watts * 1.15);
+    let refLines = `
+      <line x1="${pad.left}" y1="${refY.toFixed(1)}" x2="${W - pad.right}" y2="${refY.toFixed(1)}" stroke="#475569" stroke-width="1.2" stroke-dasharray="4 3"/>
+      <line x1="${pad.left}" y1="${alertY.toFixed(1)}" x2="${W - pad.right}" y2="${alertY.toFixed(1)}" stroke="#c42424" stroke-width="1" stroke-dasharray="3 3" opacity="0.7"/>
+    `;
+
+    let bars = "";
+    let labels = "";
+    pts.forEach((p, idx) => {
+      const cx = pad.left + idx * stepW + stepW / 2;
+      const x = cx - barW / 2;
+      const y = yS(p.p10_watts);
+      const h = Math.max(1, pad.top + plotH - y);
+      const col = p.is_drift ? "#c42424" : "#0d7a5f";
+      const tip = [
+        `<strong>${formatMonth(p.month)}</strong>`,
+        `Talon P10 : <strong>${fmtNum(p.p10_watts, 0)} W</strong>`,
+        `Médiane nuit P50 : ${fmtNum(p.p50_watts, 0)} W`,
+        p.is_drift ? `<span style="color:#fca5a5">Dérive &gt; +15 % vs réf. (${fmtNum(anom.reference_baseload_watts, 0)} W)</span>` : "Dans la normale",
+      ].join("<br/>");
+      bars += `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="2.5" fill="${col}" opacity="0.88" data-tip="${escapeAttr(tip)}"/>`;
+      labels += `<text x="${cx.toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="#64748b" font-size="10.5">${formatMonthShort(p.month)}</text>`;
+    });
+
+    container.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Talon nocturne mensuel en Watts">${grid}${bars}${refLines}${labels}</svg>`;
     bindTooltips(container);
   }
 

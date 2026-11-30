@@ -251,6 +251,40 @@ class BatteryAnalysis(BaseModel):
     roi_by_tariff: List[BatteryTariffRoi]
 
 
+class MonthlyBaseloadPoint(BaseModel):
+    month: str
+    p10_watts: float
+    p50_watts: float
+    is_drift: bool
+
+
+class ApplianceAnomaly(BaseModel):
+    date: str
+    appliance_key: str
+    appliance_label: str
+    daily_kwh: float
+    rolling_mean_kwh: float
+    z_score: float
+    excess_kwh: float
+    severity: Literal["warning", "critical"]
+    message: str
+
+
+class AnomalyAnalysis(BaseModel):
+    current_baseload_watts: float
+    reference_baseload_watts: float
+    baseload_drift_pct: float
+    baseload_drift_detected: bool
+    estimated_annual_baseload_kwh: float
+    estimated_annual_baseload_cost_eur: float
+    extra_drift_cost_eur_per_year: float
+    monthly_baseload: List[MonthlyBaseloadPoint]
+    appliance_anomalies: List[ApplianceAnomaly]
+    recent_anomalies_count: int
+    total_anomalies_count: int
+    has_active_alert: bool
+
+
 class SimulationResponse(BaseModel):
     dataset: DatasetSummary
     params: WhatIfParams
@@ -265,3 +299,4 @@ class SimulationResponse(BaseModel):
     hourly_profile: List[HourlyProfilePoint]
     top_expensive_days: List[ExpensiveDay]
     battery_analysis: Optional[BatteryAnalysis] = None
+    anomaly_analysis: Optional[AnomalyAnalysis] = None
