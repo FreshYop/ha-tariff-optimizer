@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.1
+- **Configuration des panneaux solaires déjà installés** : nouvelle étape dédiée dans l'onglet **Solaire & Extension** (`Sud / Est / Ouest kWc` + `Inclinaison °`, persistée dans la config) pour calibrer exactement la météo sur votre installation réelle, afficher le **rendement spécifique (`kWh/kWc/an`)**, et même estimer l'autoconsommation directe existante si aucun capteur onduleur n'est relié.
+- **Clarification du choix de capteurs dans Sources HA** : guide explicite précisant quel type de capteur énergie sélectionner (`total cumulé à vie` recommandé, `journalier`/`annuel` `total_increasing` acceptés, jamais de puissance temps réel `W`) + badges `[cumul]` / `[total]` / `[instantané]` dans les listes déroulantes.
+
 ## 1.2.0
 - **Onglet Production Solaire & Simulateur d'Extension PV** : constat de votre installation existante (production brute, autoconsommation directe %, autoproduction %, économie annuelle) grâce au nouveau capteur optionnel `solar_production_entity` (sélectionnable via liste déroulante filtrée).
 - **Simulation d'ajout de panneaux par orientation (+Sud, +Est, +Ouest)** : calibrée heure par heure sur votre historique météo réel, couplée au comparateur de tarifs, à la charge solaire VE et à la simulation de batterie.

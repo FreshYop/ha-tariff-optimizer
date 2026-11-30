@@ -55,6 +55,10 @@ class WhatIfParams(BaseModel):
     solar_export_price_eur: float = Field(default=0.10, ge=0.0, le=0.50)
     virtual_battery_monthly_eur: float = Field(default=12.0, ge=0.0, le=100.0)
     virtual_battery_turpe_eur: float = Field(default=0.055, ge=0.0, le=0.30)
+    existing_solar_south_kwp: float = Field(default=0.0, ge=0.0, le=50.0)
+    existing_solar_east_kwp: float = Field(default=0.0, ge=0.0, le=50.0)
+    existing_solar_west_kwp: float = Field(default=0.0, ge=0.0, le=50.0)
+    existing_solar_tilt_deg: int = Field(default=30, ge=0, le=90)
     solar_add_south_kwp: float = Field(default=0.0, ge=0.0, le=30.0)
     solar_add_east_kwp: float = Field(default=0.0, ge=0.0, le=30.0)
     solar_add_west_kwp: float = Field(default=0.0, ge=0.0, le=30.0)
@@ -77,6 +81,10 @@ class HAConfig(BaseModel):
     current_tariff_id: str = "edf_bleu_base"
     subscribed_kva: int = 9
     solar_export_price_eur: float = 0.10
+    existing_solar_south_kwp: float = 0.0
+    existing_solar_east_kwp: float = 0.0
+    existing_solar_west_kwp: float = 0.0
+    existing_solar_tilt_deg: int = 30
     days_history: int = 365
     publish_ha_sensors: bool = False
     med_prm: str = ""
@@ -333,7 +341,14 @@ class SolarProductionAnalysis(BaseModel):
     reference_tariff_id: str
     reference_tariff_name: str
     has_production_sensor: bool
+    existing_prod_is_estimated: bool = False
+    existing_configured_kwp: float = 0.0
+    existing_south_kwp: float = 0.0
+    existing_east_kwp: float = 0.0
+    existing_west_kwp: float = 0.0
+    existing_tilt_deg: int = 30
     estimated_existing_kwp: float
+    existing_specific_yield_kwh_per_kwp: Optional[float] = None
     existing_prod_kwh: float
     existing_self_consumed_kwh: float
     existing_export_kwh: float

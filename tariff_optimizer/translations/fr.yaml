@@ -21,8 +21,8 @@ configuration:
     name: Entité injection solaire (optionnel ici)
     description: Sélectionnable directement dans l'interface Web via liste déroulante filtrée.
   solar_production_entity:
-    name: Entité production solaire totale PV (optionnel ici)
-    description: Production brute de vos panneaux/onduleur (kWh/Wh) pour calculer l'autoconsommation directe et calibrer l'extension PV.
+    name: Entité production solaire cumulée PV (optionnel ici)
+    description: Compteur cumulatif en kWh/Wh (total cumulé recommandé, ou journalier/annuel total_increasing — pas la puissance temps réel en W). Sélectionnable dans Sources HA.
   ev_entity:
     name: Entité Véhicule Électrique (optionnel ici)
     description: Sélectionnable directement dans l'interface Web via liste déroulante filtrée.

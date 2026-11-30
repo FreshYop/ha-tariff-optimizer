@@ -761,10 +761,20 @@ def run_simulation(
     total_hours_equiv = int(round(sum(h.step_minutes / 60.0 for h in raw_base_hours)))
 
     # Calibrate local weather clearness and precompute unit 1 kWp South/East/West PV curves once
+    existing_configured_kwp = round(
+        params.existing_solar_south_kwp
+        + params.existing_solar_east_kwp
+        + params.existing_solar_west_kwp,
+        2,
+    )
     clearness_factors, estimated_existing_kwp, has_prod_sensor = extract_weather_calibration(
         records,
         latitude_deg=params.solar_latitude,
         tilt_deg=float(params.solar_add_tilt_deg),
+        existing_south_kwp=params.existing_solar_south_kwp,
+        existing_east_kwp=params.existing_solar_east_kwp,
+        existing_west_kwp=params.existing_solar_west_kwp,
+        existing_tilt_deg=float(params.existing_solar_tilt_deg),
     )
     unit_south, unit_east, unit_west = synthesize_added_solar_kwh(
         records=records,
@@ -775,6 +785,27 @@ def run_simulation(
         tilt_deg=float(params.solar_add_tilt_deg),
         latitude_deg=params.solar_latitude,
     )
+
+    # If user configured existing panels but has no gross PV production sensor, estimate existing production
+    existing_prod_is_estimated = False
+    if has_prod_sensor:
+        existing_prod_series = [h.solar_production for h in raw_base_hours]
+    elif existing_configured_kwp > 0.05:
+        ex_s, ex_e, ex_w = synthesize_added_solar_kwh(
+            records=records,
+            clearness_factors=clearness_factors,
+            south_kwp=params.existing_solar_south_kwp,
+            east_kwp=params.existing_solar_east_kwp,
+            west_kwp=params.existing_solar_west_kwp,
+            tilt_deg=float(params.existing_solar_tilt_deg),
+            latitude_deg=params.solar_latitude,
+        )
+        existing_prod_series = [
+            max(h.grid_export, s + e + w) for h, s, e, w in zip(raw_base_hours, ex_s, ex_e, ex_w)
+        ]
+        existing_prod_is_estimated = True
+    else:
+        existing_prod_series = [h.grid_export for h in raw_base_hours]
 
     added_total_kwp = (
         params.solar_add_south_kwp + params.solar_add_east_kwp + params.solar_add_west_kwp
@@ -960,7 +991,10 @@ def run_simulation(
         days_count=days_count,
         months=months,
         has_prod_sensor=has_prod_sensor,
+        existing_prod_is_estimated=existing_prod_is_estimated,
+        existing_configured_kwp=existing_configured_kwp,
         estimated_existing_kwp=estimated_existing_kwp,
+        existing_prod_series=existing_prod_series,
         added_south=added_south,
         added_east=added_east,
         added_west=added_west,
@@ -1194,7 +1228,10 @@ def _compute_solar_analysis(
     days_count: int,
     months: List[str],
     has_prod_sensor: bool,
+    existing_prod_is_estimated: bool,
+    existing_configured_kwp: float,
     estimated_existing_kwp: float,
+    existing_prod_series: List[float],
     added_south: List[float],
     added_east: List[float],
     added_west: List[float],
@@ -1204,7 +1241,7 @@ def _compute_solar_analysis(
 ) -> SolarProductionAnalysis:
     """
     Computes:
-      1. Existing PV installation performance (production, self-consumption, autoproduction, € savings)
+      1. Existing PV installation performance (production, self-consumption, autoproduction, specific yield, € savings)
       2. Simulated solar panel extension impact (marginal self-consumption, export, € savings, ROI, LCOE)
       3. 24-hour average solar curve (existing + South/East/West added vs gross household load)
       4. 12-month production & net savings breakdown
@@ -1217,15 +1254,17 @@ def _compute_solar_analysis(
     price = params.solar_add_price_eur
     lifespan = params.solar_add_lifespan_years
 
-    # 1. Existing solar installation telemetry (from raw observed hours)
+    # 1. Existing solar installation telemetry (measured via PV sensor OR modeled from configured existing panels)
+    has_full_existing = has_prod_sensor or existing_prod_is_estimated
     existing_export_kwh = sum(h.grid_export for h in raw_base_hours)
-    if has_prod_sensor:
-        existing_prod_kwh = sum(h.solar_production for h in raw_base_hours)
+    if has_full_existing:
+        existing_prod_kwh = sum(existing_prod_series)
         existing_self_consumed_kwh = sum(
-            max(0.0, h.solar_production - h.grid_export) for h in raw_base_hours
+            max(0.0, ex_p - h.grid_export) for ex_p, h in zip(existing_prod_series, raw_base_hours)
         )
         gross_load_kwh = sum(
-            h.grid_import + max(0.0, h.solar_production - h.grid_export) for h in raw_base_hours
+            h.grid_import + max(0.0, ex_p - h.grid_export)
+            for ex_p, h in zip(existing_prod_series, raw_base_hours)
         )
     else:
         existing_prod_kwh = existing_export_kwh
@@ -1239,12 +1278,19 @@ def _compute_solar_analysis(
         (existing_self_consumed_kwh / gross_load_kwh * 100.0) if gross_load_kwh > 1e-6 else 0.0
     )
 
+    ref_kwp_for_yield = existing_configured_kwp if existing_configured_kwp > 0.05 else estimated_existing_kwp
+    existing_specific_yield = (
+        round((existing_prod_kwh * annual_scale) / ref_kwp_for_yield, 0)
+        if (has_full_existing and ref_kwp_for_yield > 0.05 and existing_prod_kwh > 1.0)
+        else None
+    )
+
     existing_avoided_eur = 0.0
     existing_export_rev_eur = 0.0
-    for h in raw_base_hours:
+    for h, ex_p in zip(raw_base_hours, existing_prod_series):
         rate, _ = get_hourly_rate(ref_tariff, h.hour, h.weekday, h.tempo_color, h.minute)
-        if has_prod_sensor:
-            direct_sc = max(0.0, h.solar_production - h.grid_export)
+        if has_full_existing:
+            direct_sc = max(0.0, ex_p - h.grid_export)
             existing_avoided_eur += direct_sc * rate
         if params.solar_mode == "oa_sell":
             existing_export_rev_eur += h.grid_export * params.solar_export_price_eur
@@ -1323,10 +1369,11 @@ def _compute_solar_analysis(
     dh_solar: Dict[Tuple[str, int], Dict[str, float]] = defaultdict(
         lambda: {"ex": 0.0, "s": 0.0, "e": 0.0, "w": 0.0, "load": 0.0}
     )
-    for h_raw, s_v, e_v, w_v in zip(raw_base_hours, added_south, added_east, added_west):
+    for h_raw, ex_val, s_v, e_v, w_v in zip(
+        raw_base_hours, existing_prod_series, added_south, added_east, added_west
+    ):
         b = dh_solar[(h_raw.day_key, h_raw.hour)]
-        ex_val = h_raw.solar_production if has_prod_sensor else h_raw.grid_export
-        direct_ex_sc = max(0.0, h_raw.solar_production - h_raw.grid_export) if has_prod_sensor else 0.0
+        direct_ex_sc = max(0.0, ex_val - h_raw.grid_export) if has_full_existing else 0.0
         b["ex"] += ex_val
         b["s"] += s_v
         b["e"] += e_v
@@ -1364,9 +1411,10 @@ def _compute_solar_analysis(
     m_self: Dict[str, float] = defaultdict(float)
     m_exp: Dict[str, float] = defaultdict(float)
 
-    for h_raw, h_work, add_v in zip(raw_base_hours, working_hours, added_total_series):
+    for h_raw, h_work, ex_val, add_v in zip(
+        raw_base_hours, working_hours, existing_prod_series, added_total_series
+    ):
         mk = h_raw.month_key
-        ex_val = h_raw.solar_production if has_prod_sensor else h_raw.grid_export
         m_existing[mk] += ex_val
         m_added[mk] += add_v
         tot_pv_slot = ex_val + add_v
@@ -1467,7 +1515,14 @@ def _compute_solar_analysis(
         reference_tariff_id=ref_tariff.id,
         reference_tariff_name=reference_result.name,
         has_production_sensor=has_prod_sensor,
+        existing_prod_is_estimated=existing_prod_is_estimated,
+        existing_configured_kwp=existing_configured_kwp,
+        existing_south_kwp=round(params.existing_solar_south_kwp, 2),
+        existing_east_kwp=round(params.existing_solar_east_kwp, 2),
+        existing_west_kwp=round(params.existing_solar_west_kwp, 2),
+        existing_tilt_deg=params.existing_solar_tilt_deg,
         estimated_existing_kwp=estimated_existing_kwp,
+        existing_specific_yield_kwh_per_kwp=existing_specific_yield,
         existing_prod_kwh=round(existing_prod_kwh, 1),
         existing_self_consumed_kwh=round(existing_self_consumed_kwh, 1),
         existing_export_kwh=round(existing_export_kwh, 1),

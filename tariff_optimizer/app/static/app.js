@@ -111,6 +111,10 @@
       solar_export_price_eur: parseFloat($("inp-oa-price").value) || 0.1,
       virtual_battery_monthly_eur: parseFloat($("inp-vb-monthly").value) || 12,
       virtual_battery_turpe_eur: parseFloat($("inp-vb-turpe").value) || 0.055,
+      existing_solar_south_kwp: parseFloat($("inp-ex-south").value) || 0,
+      existing_solar_east_kwp: parseFloat($("inp-ex-east").value) || 0,
+      existing_solar_west_kwp: parseFloat($("inp-ex-west").value) || 0,
+      existing_solar_tilt_deg: parseInt($("inp-ex-tilt").value, 10) || 30,
       solar_add_south_kwp: parseFloat($("inp-sol-south").value) || 0,
       solar_add_east_kwp: parseFloat($("inp-sol-east").value) || 0,
       solar_add_west_kwp: parseFloat($("inp-sol-west").value) || 0,
@@ -573,25 +577,71 @@
     const sa = sim.solar_analysis;
     if (!sa) return;
 
+    const hasFullExisting = Boolean(sa.has_production_sensor || sa.existing_prod_is_estimated);
+
     const noSensorBanner = $("solar-no-sensor-banner");
     if (noSensorBanner) {
       noSensorBanner.classList.toggle("hidden", Boolean(sa.has_production_sensor));
+      if (!sa.has_production_sensor) {
+        $("solar-no-sensor-text").innerHTML = sa.existing_prod_is_estimated
+          ? `Capteur de production cumulée PV non lié : la production actuelle est <strong>estimée d'après vos ${fmtNum(sa.existing_configured_kwp, 1)} kWc déclarés</strong> + votre export réseau. Liez votre compteur <strong>cumulatif (kWh)</strong> d'onduleur dans <strong>Sources HA</strong> pour des mesures exactes.`
+          : `Capteur de production solaire cumulée non configuré : seul le surplus injecté est mesuré. Configurez vos panneaux actuels ci-dessous (estimation auto) ou liez votre compteur <strong>cumulatif (kWh)</strong> d'onduleur dans <strong>Sources HA</strong>.`;
+      }
+    }
+
+    // Source status pill & existing config hint
+    const srcPill = $("sol-ex-source-pill");
+    if (sa.has_production_sensor) {
+      srcPill.textContent = "Mesuré (capteur HA)";
+      srcPill.style.background = "#e7f5f0";
+      srcPill.style.color = "#0d7a5f";
+    } else if (sa.existing_prod_is_estimated) {
+      srcPill.textContent = `Estimé (${fmtNum(sa.existing_configured_kwp, 1)} kWc)`;
+      srcPill.style.background = "#fef4e4";
+      srcPill.style.color = "#c97308";
+    } else {
+      srcPill.textContent = "Injection seule";
+      srcPill.style.background = "#eceef2";
+      srcPill.style.color = "#4c5563";
+    }
+
+    if (sa.existing_configured_kwp > 0.05) {
+      const parts = [];
+      if (sa.existing_south_kwp > 0) parts.push(`${fmtNum(sa.existing_south_kwp, 1)} kWc Sud`);
+      if (sa.existing_east_kwp > 0) parts.push(`${fmtNum(sa.existing_east_kwp, 1)} kWc Est`);
+      if (sa.existing_west_kwp > 0) parts.push(`${fmtNum(sa.existing_west_kwp, 1)} kWc Ouest`);
+      $("sol-ex-config-hint").textContent =
+        `Existant déclaré : ${parts.join(" + ")} (inclinaison ${sa.existing_tilt_deg}°) — calibration météo exacte active.`;
+    } else {
+      $("sol-ex-config-hint").textContent =
+        `Mode auto (0 kWc) : puissance existante estimée à ~${fmtNum(sa.estimated_existing_kwp, 1)} kWc d'après vos données.`;
     }
 
     // 1. Existing installation telemetry
     $("sol-ex-prod").textContent = `${fmtNum(sa.existing_prod_kwh, 0)} kWh`;
-    $("sol-ex-kwp").textContent = sa.has_production_sensor
-      ? `Puissance crête estimée : ~${fmtNum(sa.estimated_existing_kwp, 1)} kWc`
-      : `Surplus injecté seul (est. ~${fmtNum(sa.estimated_existing_kwp, 1)} kWc)`;
+    const yieldTxt =
+      sa.existing_specific_yield_kwh_per_kwp !== null
+        ? ` · ${fmtNum(sa.existing_specific_yield_kwh_per_kwp, 0)} kWh/kWc/an`
+        : "";
+    if (sa.existing_configured_kwp > 0.05) {
+      $("sol-ex-kwp").textContent =
+        `${fmtNum(sa.existing_configured_kwp, 1)} kWc déclarés${yieldTxt}`;
+    } else if (sa.has_production_sensor) {
+      $("sol-ex-kwp").textContent =
+        `~${fmtNum(sa.estimated_existing_kwp, 1)} kWc estimés${yieldTxt}`;
+    } else {
+      $("sol-ex-kwp").textContent =
+        `Surplus injecté seul (est. ~${fmtNum(sa.estimated_existing_kwp, 1)} kWc)`;
+    }
 
-    $("sol-ex-sc").textContent = sa.has_production_sensor
+    $("sol-ex-sc").textContent = hasFullExisting
       ? `${fmtNum(sa.existing_self_consumption_rate_pct, 1)} %`
       : "—";
-    $("sol-ex-sc-kwh").textContent = sa.has_production_sensor
+    $("sol-ex-sc-kwh").textContent = hasFullExisting
       ? `${fmtNum(sa.existing_self_consumed_kwh, 0)} kWh autoconso. · ${fmtNum(sa.existing_export_kwh, 0)} kWh injectés`
       : `${fmtNum(sa.existing_export_kwh, 0)} kWh injectés (capteur PV non lié)`;
 
-    $("sol-ex-auto").textContent = sa.has_production_sensor
+    $("sol-ex-auto").textContent = hasFullExisting
       ? `${fmtNum(sa.existing_autoproduction_rate_pct, 1)} %`
       : "—";
 
@@ -625,11 +675,12 @@
       $("sol-add-lcoe").innerHTML =
         `LCOE <strong>${lcoeTxt}</strong> · Bilan ${sa.lifespan_years} ans : <strong class="${profCls}">${fmtSignedEur(sa.net_profit_over_lifespan_eur)}</strong>`;
 
-      $("sol-new-rates").textContent = sa.has_production_sensor
-        ? `${fmtNum(sa.new_self_consumption_rate_pct, 1)} % / ${fmtNum(sa.new_autoproduction_rate_pct, 1)} %`
+      $("sol-new-rates").textContent = hasFullExisting
+        ? `Autoprod ${fmtNum(sa.existing_autoproduction_rate_pct, 1)} % → ${fmtNum(sa.new_autoproduction_rate_pct, 1)} %`
         : `${fmtNum(sa.added_prod_kwh > 0 ? (sa.added_self_consumed_kwh / sa.added_prod_kwh) * 100 : 0, 1)} % autoconso. ajout`;
-      $("sol-add-sc-split").textContent =
-        `Extension : ${fmtNum(sa.added_self_consumed_kwh, 0)} kWh autoconsommés · ${fmtNum(sa.added_export_kwh, 0)} kWh injectés`;
+      $("sol-add-sc-split").textContent = hasFullExisting
+        ? `Autoconso : ${fmtNum(sa.existing_self_consumption_rate_pct, 1)} % → ${fmtNum(sa.new_self_consumption_rate_pct, 1)} % · Ajout : ${fmtNum(sa.added_self_consumed_kwh, 0)} kWh autoconso.`
+        : `Extension : ${fmtNum(sa.added_self_consumed_kwh, 0)} kWh autoconsommés · ${fmtNum(sa.added_export_kwh, 0)} kWh injectés`;
     } else {
       extKpis.classList.add("hidden");
     }
@@ -1338,7 +1389,7 @@
   const ENERGY_SELECT_SPECS = [
     { id: "cfg-import", cfgKey: "grid_import_entity", placeholder: "-- Sélectionner un capteur énergie --" },
     { id: "cfg-export", cfgKey: "grid_export_entity", placeholder: "-- Aucun (désactivé) --" },
-    { id: "cfg-solar-prod", cfgKey: "solar_production_entity", placeholder: "-- Aucun (injection seule) --" },
+    { id: "cfg-solar-prod", cfgKey: "solar_production_entity", placeholder: "-- Aucun (injection seule ou estimation) --" },
     { id: "cfg-ev", cfgKey: "ev_entity", placeholder: "-- Aucun (désactivé) --" },
     { id: "cfg-heating", cfgKey: "heating_entity", placeholder: "-- Aucun (désactivé) --" },
     { id: "cfg-freezer", cfgKey: "freezer_entity", placeholder: "-- Aucun (désactivé) --" },
@@ -1355,7 +1406,11 @@
         : ent.unit
         ? ` · ${ent.unit}`
         : "";
-    return `${ent.name} — ${ent.entity_id}${stateVal}`;
+    let kindTag = "";
+    if (ent.state_class === "total_increasing") kindTag = " [cumul]";
+    else if (ent.state_class === "total") kindTag = " [total]";
+    else if (ent.state_class === "measurement") kindTag = " [instantané]";
+    return `${ent.name} — ${ent.entity_id}${stateVal}${kindTag}`;
   }
 
   function populateSingleEntitySelect(selectId, entities, placeholder, query, ltsOnly) {
@@ -1488,6 +1543,18 @@
     if (typeof cfg.solar_export_price_eur === "number") {
       $("inp-oa-price").value = String(cfg.solar_export_price_eur);
     }
+    if (typeof cfg.existing_solar_south_kwp === "number") {
+      $("inp-ex-south").value = String(cfg.existing_solar_south_kwp);
+    }
+    if (typeof cfg.existing_solar_east_kwp === "number") {
+      $("inp-ex-east").value = String(cfg.existing_solar_east_kwp);
+    }
+    if (typeof cfg.existing_solar_west_kwp === "number") {
+      $("inp-ex-west").value = String(cfg.existing_solar_west_kwp);
+    }
+    if (typeof cfg.existing_solar_tilt_deg === "number") {
+      $("inp-ex-tilt").value = String(cfg.existing_solar_tilt_deg);
+    }
     updateSliderLabels();
 
     // Auto-discover compatible entities immediately when running inside HA or with saved token
@@ -1511,6 +1578,10 @@
       current_tariff_id: $("sel-current-tariff").value || "edf_bleu_base",
       subscribed_kva: parseInt($("sel-kva").value, 10) || 9,
       solar_export_price_eur: parseFloat($("inp-oa-price").value) || 0.1,
+      existing_solar_south_kwp: parseFloat($("inp-ex-south").value) || 0,
+      existing_solar_east_kwp: parseFloat($("inp-ex-east").value) || 0,
+      existing_solar_west_kwp: parseFloat($("inp-ex-west").value) || 0,
+      existing_solar_tilt_deg: parseInt($("inp-ex-tilt").value, 10) || 30,
       publish_ha_sensors: false,
       med_prm: $("cfg-med-prm").value.trim(),
       med_token: $("cfg-med-token").value.trim(),
@@ -1541,6 +1612,10 @@
       "inp-battery-price",
       "inp-battery-life",
       "inp-battery-arb",
+      "inp-ex-south",
+      "inp-ex-east",
+      "inp-ex-west",
+      "inp-ex-tilt",
       "inp-sol-south",
       "inp-sol-east",
       "inp-sol-west",
@@ -1576,6 +1651,29 @@
         $("inp-battery-price").value = btn.dataset.price;
         scheduleSimulate();
       });
+    });
+
+    document.querySelectorAll(".sol-ex-preset-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        $("inp-ex-south").value = btn.dataset.s;
+        $("inp-ex-east").value = btn.dataset.e;
+        $("inp-ex-west").value = btn.dataset.w;
+        if (btn.dataset.tilt) $("inp-ex-tilt").value = btn.dataset.tilt;
+        scheduleSimulate();
+      });
+    });
+
+    $("btn-save-existing-solar").addEventListener("click", async () => {
+      try {
+        await api("/config", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(readConfigForm()),
+        });
+        setFeedback("sol-ex-save-feedback", "Installation enregistrée.");
+      } catch (err) {
+        setFeedback("sol-ex-save-feedback", err.message, true);
+      }
     });
 
     document.querySelectorAll(".sol-preset-btn").forEach((btn) => {

@@ -1,6 +1,6 @@
 name: "Tariff Optimizer"
 description: "Simulateur et comparateur rétrospectif d'abonnements électriques (EDF Base, HP/HC, Tempo, Zen, alternatifs) avec analyse solaire, VE, chauffage, kVA, anomalies et amortissement batterie."
-version: "1.2.0"
+version: "1.2.1"
 slug: "tariff_optimizer"
 init: false
 arch:
