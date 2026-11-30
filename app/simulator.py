@@ -1,0 +1,1002 @@
+from __future__ import annotations
+
+import math
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Dict, List, Optional, Tuple
+
+from app.models import (
+    ApplianceBreakdown,
+    BatteryAnalysis,
+    BatteryDailyPoint,
+    BatteryHourlyPoint,
+    BatteryMonthlyPoint,
+    BatteryTariffRoi,
+    BreakEvenAnalysis,
+    DatasetSummary,
+    ExpensiveDay,
+    HourlyProfilePoint,
+    HourlyRecord,
+    KvaTierAnalysis,
+    SimulationResponse,
+    SolarSummary,
+    TariffDefinition,
+    TariffResult,
+    TempoColor,
+    WhatIfParams,
+)
+
+KVA_TIERS = [6, 9, 12, 15]
+
+
+@dataclass
+class _WorkingHour:
+    timestamp: datetime
+    day_key: str
+    month_key: str
+    hour: int
+    weekday: int
+    tempo_color: TempoColor
+    grid_import: float
+    grid_export: float
+    ev: float
+    heating: float
+    freezer: float
+    other: float
+    peak_power_kw: float
+
+
+@dataclass
+class _BatteryHourTrace:
+    day_key: str
+    month_key: str
+    hour: int
+    tempo_color: TempoColor
+    soc_pct: float
+    charged_solar_kwh: float
+    charged_grid_kwh: float
+    discharged_kwh: float
+
+
+def _effective_tempo_color(
+    ts: datetime,
+    color_by_date: Dict[str, TempoColor],
+    fallback: TempoColor,
+) -> TempoColor:
+    """Official EDF Tempo day runs from 06:00 to 06:00 the next day."""
+    if ts.hour < 6:
+        prev_day = (ts.date() - timedelta(days=1)).isoformat()
+        return color_by_date.get(prev_day, fallback)
+    return color_by_date.get(ts.date().isoformat(), fallback)
+
+
+def get_hourly_rate(
+    tariff: TariffDefinition,
+    hour: int,
+    weekday: int,
+    tempo_color: TempoColor,
+) -> Tuple[float, str]:
+    """Returns (price_eur_per_kwh, slot_category) where category in {base, hp, hc, super_hc, red_hp}."""
+    if tariff.type == "base":
+        return tariff.rates["base"], "base"
+
+    if tariff.type == "tou":
+        if hour in tariff.super_hc_hours and "super_hc" in tariff.rates:
+            return tariff.rates["super_hc"], "super_hc"
+        if tariff.weekend_as_hc and weekday >= 5:
+            return tariff.rates["hc"], "hc"
+        if hour in tariff.hc_hours:
+            return tariff.rates["hc"], "hc"
+        return tariff.rates["hp"], "hp"
+
+    if tariff.type == "tempo":
+        is_hc = hour in (tariff.hc_hours or [22, 23, 0, 1, 2, 3, 4, 5])
+        if tempo_color == "RED":
+            return (tariff.rates["red_hc"], "hc") if is_hc else (tariff.rates["red_hp"], "red_hp")
+        if tempo_color == "WHITE":
+            return (tariff.rates["white_hc"], "hc") if is_hc else (tariff.rates["white_hp"], "hp")
+        return (tariff.rates["blue_hc"], "hc") if is_hc else (tariff.rates["blue_hp"], "hp")
+
+    if tariff.type == "peak_days":
+        is_hc = hour in tariff.hc_hours
+        is_peak_day = tempo_color == "RED"
+        if is_peak_day:
+            return (tariff.rates["peak_hc"], "hc") if is_hc else (tariff.rates["peak_hp"], "red_hp")
+        return (tariff.rates["eco_hc"], "hc") if is_hc else (tariff.rates["eco_hp"], "hp")
+
+    raise ValueError(f"Type de tarif inconnu : {tariff.type}")
+
+
+def _subscription_for_kva(tariff: TariffDefinition, kva: int, days_count: int) -> float:
+    subs = tariff.subscriptions_annual
+    if kva in subs:
+        annual = subs[kva]
+    else:
+        nearest = min(subs.keys(), key=lambda k: abs(k - kva))
+        annual = subs[nearest]
+    return annual * (days_count / 365.0)
+
+
+def _prepare_working_hours(records: List[HourlyRecord]) -> List[_WorkingHour]:
+    color_by_date: Dict[str, TempoColor] = {
+        r.timestamp.date().isoformat(): r.tempo_color for r in records
+    }
+    working: List[_WorkingHour] = []
+    for r in records:
+        eff_color = _effective_tempo_color(r.timestamp, color_by_date, r.tempo_color)
+        sub_sum = r.ev_kwh + r.heating_kwh + r.freezer_kwh
+        # Estimate 'other' grid-imported load (capped cleanly >= 0)
+        other = max(0.0, r.grid_import_kwh - sub_sum)
+        peak_kw = (
+            r.peak_power_kw
+            if r.peak_power_kw is not None
+            else round(r.grid_import_kwh * 1.25, 3)
+        )
+        working.append(
+            _WorkingHour(
+                timestamp=r.timestamp,
+                day_key=r.timestamp.date().isoformat(),
+                month_key=r.timestamp.strftime("%Y-%m"),
+                hour=r.timestamp.hour,
+                weekday=r.timestamp.weekday(),
+                tempo_color=eff_color,
+                grid_import=max(0.0, r.grid_import_kwh),
+                grid_export=max(0.0, r.grid_export_kwh),
+                ev=max(0.0, r.ev_kwh),
+                heating=max(0.0, r.heating_kwh),
+                freezer=max(0.0, r.freezer_kwh),
+                other=other,
+                peak_power_kw=max(0.0, peak_kw),
+            )
+        )
+    return working
+
+
+def _apply_what_if_for_tariff(
+    base_hours: List[_WorkingHour],
+    tariff: TariffDefinition,
+    params: WhatIfParams,
+) -> Tuple[List[_WorkingHour], float, float]:
+    """
+    Applies physically conservative What-If adjustments for a specific tariff:
+      1. EV charging redirected onto same-day solar export surplus
+      2. EV charging shifted from HP into cheapest HC / Super-HC windows
+      3. Heating curtailment during Tempo Red HP / Zen Flex peak HP hours
+      4. Flexible generic HP load shifted to HC windows
+      5. Physical home battery dispatch (charge from surplus, discharge to cover import)
+    Returns (transformed_hours, ev_solar_charged_kwh, battery_self_consumed_kwh).
+    """
+    hours = [
+        _WorkingHour(
+            timestamp=h.timestamp,
+            day_key=h.day_key,
+            month_key=h.month_key,
+            hour=h.hour,
+            weekday=h.weekday,
+            tempo_color=h.tempo_color,
+            grid_import=h.grid_import,
+            grid_export=h.grid_export,
+            ev=h.ev,
+            heating=h.heating,
+            freezer=h.freezer,
+            other=h.other,
+            peak_power_kw=h.peak_power_kw,
+        )
+        for h in base_hours
+    ]
+
+    # Group indices by calendar day
+    day_indices: Dict[str, List[int]] = defaultdict(list)
+    for idx, h in enumerate(hours):
+        day_indices[h.day_key].append(idx)
+
+    ev_solar_charged_total = 0.0
+
+    # 1. EV -> Solar surplus redirection (same-day solar export absorption)
+    if params.ev_shift_to_solar_pct > 0.0:
+        ratio = params.ev_shift_to_solar_pct / 100.0
+        for indices in day_indices.values():
+            day_export_avail = sum(hours[i].grid_export for i in indices)
+            if day_export_avail <= 1e-6:
+                continue
+            # EV energy currently drawn from grid
+            ev_importable = sum(min(hours[i].ev, hours[i].grid_import) for i in indices)
+            target_shift = min(ev_importable * ratio, day_export_avail)
+            if target_shift <= 1e-6:
+                continue
+
+            # Remove from EV import hours proportionally
+            rem = target_shift
+            for i in indices:
+                ev_imp = min(hours[i].ev, hours[i].grid_import)
+                if ev_imp > 0 and rem > 0:
+                    take = min(ev_imp, target_shift * (ev_imp / ev_importable), rem)
+                    hours[i].grid_import -= take
+                    hours[i].ev -= take
+                    rem -= take
+
+            # Consume solar export proportionally across sunny hours
+            rem_exp = target_shift - rem
+            ev_solar_charged_total += rem_exp
+            for i in indices:
+                if hours[i].grid_export > 0 and rem_exp > 0:
+                    take = min(hours[i].grid_export, (target_shift - rem) * (hours[i].grid_export / day_export_avail), rem_exp)
+                    hours[i].grid_export -= take
+                    rem_exp -= take
+
+    # 2. Heating curtailment during Red HP / Peak HP hours (for tempo & peak_days)
+    if params.heating_red_curtailment_pct > 0.0 and tariff.type in ("tempo", "peak_days"):
+        curtail_ratio = params.heating_red_curtailment_pct / 100.0
+        for h in hours:
+            _, slot = get_hourly_rate(tariff, h.hour, h.weekday, h.tempo_color)
+            if slot == "red_hp" and h.heating > 0 and h.grid_import > 0:
+                curtailed = min(h.heating * curtail_ratio, h.grid_import)
+                h.heating -= curtailed
+                h.grid_import -= curtailed
+
+    # 3. EV HP -> HC/Super-HC shifting & 4. Generic HP -> HC shifting
+    has_hc_tiers = tariff.type != "base"
+    if has_hc_tiers and (params.ev_shift_to_hc_pct > 0.0 or params.generic_hp_to_hc_pct > 0.0):
+        ev_ratio = params.ev_shift_to_hc_pct / 100.0
+        gen_ratio = params.generic_hp_to_hc_pct / 100.0
+
+        for indices in day_indices.values():
+            hc_targets: List[Tuple[float, int]] = []
+            hp_ev_pool = 0.0
+            hp_gen_pool = 0.0
+
+            for i in indices:
+                h = hours[i]
+                rate, slot = get_hourly_rate(tariff, h.hour, h.weekday, h.tempo_color)
+                if slot in ("hc", "super_hc"):
+                    hc_targets.append((rate, i))
+                elif slot in ("hp", "red_hp"):
+                    if ev_ratio > 0 and h.ev > 0 and h.grid_import > 0:
+                        move_ev = min(h.ev, h.grid_import) * ev_ratio
+                        h.ev -= move_ev
+                        h.grid_import -= move_ev
+                        hp_ev_pool += move_ev
+                    if gen_ratio > 0 and h.other > 0 and h.grid_import > 0:
+                        move_gen = min(h.other, h.grid_import) * gen_ratio
+                        h.other -= move_gen
+                        h.grid_import -= move_gen
+                        hp_gen_pool += move_gen
+
+            if hc_targets and (hp_ev_pool > 1e-6 or hp_gen_pool > 1e-6):
+                # Prefer cheapest slots first (e.g. Super HC 02h-06h before regular HC)
+                hc_targets.sort(key=lambda x: x[0])
+
+                # Distribute EV with realistic 7.4 kW charger cap per hour
+                rem_ev = hp_ev_pool
+                for _, idx in hc_targets:
+                    if rem_ev <= 1e-6:
+                        break
+                    headroom = max(0.0, 7.4 - hours[idx].ev)
+                    add = min(rem_ev, headroom)
+                    hours[idx].ev += add
+                    hours[idx].grid_import += add
+                    rem_ev -= add
+                if rem_ev > 1e-6:
+                    # Spread any excess evenly across HC slots
+                    per_slot = rem_ev / len(hc_targets)
+                    for _, idx in hc_targets:
+                        hours[idx].ev += per_slot
+                        hours[idx].grid_import += per_slot
+
+                # Distribute generic flexible loads evenly across HC slots
+                if hp_gen_pool > 1e-6:
+                    per_slot = hp_gen_pool / len(hc_targets)
+                    for _, idx in hc_targets:
+                        hours[idx].other += per_slot
+                        hours[idx].grid_import += per_slot
+
+    # 5. Physical Home Battery simulation (hour-by-hour SOC tracking + optional HC arbitrage)
+    battery_self_consumed = 0.0
+    battery_trace: List[_BatteryHourTrace] = []
+    if params.battery_capacity_kwh > 0.0:
+        cap = params.battery_capacity_kwh
+        max_p = params.battery_max_power_kw
+        eff = params.battery_roundtrip_eff
+        half_eff = math.sqrt(eff)
+        soc = cap * 0.5  # Start at 50% SOC for steady-state annual fairness
+
+        # Precompute hourly rates once for fast lookahead when grid arbitrage is enabled
+        hourly_rates_slots = [
+            get_hourly_rate(tariff, h.hour, h.weekday, h.tempo_color) for h in hours
+        ]
+        n_hours = len(hours)
+
+        for idx, h in enumerate(hours):
+            rate, slot = hourly_rates_slots[idx]
+            ch_solar = 0.0
+            ch_grid = 0.0
+            discharged = 0.0
+
+            # Priority 1: Store solar surplus
+            if h.grid_export > 1e-6 and soc < cap:
+                max_charge_in = min(h.grid_export, max_p, (cap - soc) / half_eff)
+                h.grid_export -= max_charge_in
+                soc += max_charge_in * half_eff
+                ch_solar = max_charge_in
+
+            # Priority 2 (optional): Solar-aware grid arbitrage charge in HC/Super-HC
+            # Only triggers on high-spread events (>= 5 ct/kWh net margin after roundtrip losses,
+            # e.g. Tempo Red HP, Zen Flex Sobriété, Super HC VE) and preserves headroom for upcoming solar!
+            if (
+                params.battery_grid_arbitrage
+                and slot in ("hc", "super_hc")
+                and soc < cap - 1e-6
+                and ch_solar < max_p - 1e-6
+            ):
+                lookahead_end = min(n_hours, idx + 18)
+                max_upcoming_rate = max(
+                    (hourly_rates_slots[j][0] for j in range(idx + 1, lookahead_end)),
+                    default=rate,
+                )
+                if max_upcoming_rate * eff > rate + 0.05:
+                    upcoming_solar_export = sum(
+                        hours[j].grid_export for j in range(idx + 1, min(n_hours, idx + 20))
+                    )
+                    target_soc = max(0.0, cap - upcoming_solar_export * half_eff)
+                    if soc < target_soc - 1e-6:
+                        rem_power = max_p - ch_solar
+                        grid_ch = min(rem_power, (target_soc - soc) / half_eff)
+                        if grid_ch > 1e-6:
+                            h.grid_import += grid_ch
+                            soc += grid_ch * half_eff
+                            ch_grid = grid_ch
+
+            # Priority 3: Discharge to cover household grid import
+            if h.grid_import > 1e-6 and soc > 1e-6 and ch_grid <= 1e-6:
+                if params.battery_grid_arbitrage and tariff.type != "base":
+                    # In arbitrage mode, preserve SOC during cheap HC slots for upcoming expensive HP/Red slots
+                    should_discharge = slot in ("base", "hp", "red_hp")
+                else:
+                    should_discharge = (
+                        slot in ("base", "hp", "red_hp")
+                        or rate > params.solar_export_price_eur
+                    )
+                if should_discharge:
+                    max_deliver = min(h.grid_import, max_p, soc * half_eff)
+                    h.grid_import -= max_deliver
+                    soc -= max_deliver / half_eff
+                    discharged = max_deliver
+                    battery_self_consumed += max_deliver
+
+            battery_trace.append(
+                _BatteryHourTrace(
+                    day_key=h.day_key,
+                    month_key=h.month_key,
+                    hour=h.hour,
+                    tempo_color=h.tempo_color,
+                    soc_pct=min(100.0, max(0.0, (soc / cap) * 100.0)),
+                    charged_solar_kwh=ch_solar,
+                    charged_grid_kwh=ch_grid,
+                    discharged_kwh=discharged,
+                )
+            )
+
+    return hours, ev_solar_charged_total, battery_self_consumed, battery_trace
+
+
+def _simulate_single_tariff(
+    base_hours: List[_WorkingHour],
+    tariff: TariffDefinition,
+    params: WhatIfParams,
+    days_count: int,
+) -> Tuple[TariffResult, Dict[str, float], Dict[str, float], List[_BatteryHourTrace]]:
+    """
+    Simulates one tariff across all hours.
+    Returns (TariffResult, daily_costs_by_date, solar_metrics, battery_trace).
+    """
+    hours, ev_solar_kwh, battery_kwh, battery_trace = _apply_what_if_for_tariff(
+        base_hours, tariff, params
+    )
+
+    energy_cost = 0.0
+    solar_revenue = 0.0
+    vb_balance = 0.0
+    vb_stored = 0.0
+    vb_drawn = 0.0
+    vb_turpe_cost = 0.0
+    export_remaining = 0.0
+
+    hp_kwh = 0.0
+    hc_kwh = 0.0
+    super_hc_kwh = 0.0
+    red_hp_kwh = 0.0
+
+    monthly_energy: Dict[str, float] = defaultdict(float)
+    daily_costs: Dict[str, float] = defaultdict(float)
+
+    app_kwh = {"ev": 0.0, "heating": 0.0, "freezer": 0.0, "other": 0.0}
+    app_cost = {"ev": 0.0, "heating": 0.0, "freezer": 0.0, "other": 0.0}
+
+    for h in hours:
+        rate, slot = get_hourly_rate(tariff, h.hour, h.weekday, h.tempo_color)
+        imp = h.grid_import
+        exp = h.grid_export
+
+        if slot == "super_hc":
+            super_hc_kwh += imp
+        elif slot == "hc":
+            hc_kwh += imp
+        elif slot == "red_hp":
+            red_hp_kwh += imp
+            hp_kwh += imp
+        else:
+            hp_kwh += imp
+
+        # Solar surplus / virtual battery accounting
+        hour_energy_cost = 0.0
+        if params.solar_mode == "virtual_battery":
+            if exp > 0:
+                vb_balance += exp
+                vb_stored += exp
+            if imp > 0:
+                drawn = min(imp, vb_balance)
+                vb_balance -= drawn
+                vb_drawn += drawn
+                grid_paid = imp - drawn
+                t_cost = drawn * params.virtual_battery_turpe_eur
+                vb_turpe_cost += t_cost
+                hour_energy_cost = grid_paid * rate + t_cost
+        else:
+            hour_energy_cost = imp * rate
+            if exp > 0:
+                export_remaining += exp
+                if params.solar_mode == "oa_sell":
+                    solar_revenue += exp * params.solar_export_price_eur
+
+        energy_cost += hour_energy_cost
+        monthly_energy[h.month_key] += hour_energy_cost
+        daily_costs[h.day_key] += hour_energy_cost
+
+        # Subtract OA export revenue monthly/daily for accurate net tracking
+        if params.solar_mode == "oa_sell" and exp > 0:
+            rev = exp * params.solar_export_price_eur
+            monthly_energy[h.month_key] -= rev
+            daily_costs[h.day_key] -= rev
+
+        # Attribute hour import & cost across sub-metered appliances
+        if imp > 1e-6:
+            gross_parts = h.ev + h.heating + h.freezer + h.other
+            if gross_parts > 1e-6:
+                scale = imp / gross_parts
+                for key, raw_val in (
+                    ("ev", h.ev),
+                    ("heating", h.heating),
+                    ("freezer", h.freezer),
+                    ("other", h.other),
+                ):
+                    part_kwh = raw_val * scale
+                    app_kwh[key] += part_kwh
+                    app_cost[key] += hour_energy_cost * (raw_val / gross_parts)
+            else:
+                app_kwh["other"] += imp
+                app_cost["other"] += hour_energy_cost
+
+    subscription_eur = _subscription_for_kva(tariff, params.subscribed_kva, days_count)
+    vb_sub_eur = (
+        params.virtual_battery_monthly_eur * 12.0 * (days_count / 365.0)
+        if params.solar_mode == "virtual_battery"
+        else 0.0
+    )
+    virtual_battery_cost_eur = vb_sub_eur + vb_turpe_cost
+
+    # Distribute fixed subscription evenly across months present
+    months_present = sorted(monthly_energy.keys())
+    per_month_fixed = (subscription_eur + vb_sub_eur) / max(1, len(months_present))
+    monthly_totals = {
+        m: round(monthly_energy[m] + per_month_fixed, 2) for m in months_present
+    }
+
+    net_total_eur = subscription_eur + energy_cost + vb_sub_eur - solar_revenue
+    total_imp_kwh = sum(app_kwh.values())
+    avg_kwh_price = (energy_cost / total_imp_kwh) if total_imp_kwh > 1e-6 else 0.0
+
+    labels = {
+        "heating": "Chauffage",
+        "ev": "Véhicule Électrique",
+        "freezer": "Congélateur",
+        "other": "Talon & Autres usages",
+    }
+    total_app_cost = sum(app_cost.values())
+    breakdown: List[ApplianceBreakdown] = []
+    for key in ("heating", "ev", "other", "freezer"):
+        kwh_v = app_kwh[key]
+        cost_v = app_cost[key]
+        breakdown.append(
+            ApplianceBreakdown(
+                key=key,
+                label=labels[key],
+                kwh=round(kwh_v, 1),
+                cost_eur=round(cost_v, 2),
+                share_kwh_pct=round((kwh_v / total_imp_kwh * 100.0) if total_imp_kwh > 0 else 0.0, 1),
+                share_cost_pct=round((cost_v / total_app_cost * 100.0) if total_app_cost > 0 else 0.0, 1),
+            )
+        )
+
+    result = TariffResult(
+        tariff_id=tariff.id,
+        name=tariff.name,
+        provider=tariff.provider,
+        type=tariff.type,
+        description=tariff.description,
+        subscription_eur=round(subscription_eur, 2),
+        energy_cost_eur=round(energy_cost, 2),
+        solar_revenue_eur=round(solar_revenue, 2),
+        virtual_battery_cost_eur=round(virtual_battery_cost_eur, 2),
+        net_total_eur=round(net_total_eur, 2),
+        delta_vs_current_eur=0.0,  # Filled once all tariffs are compared
+        delta_vs_best_eur=0.0,
+        avg_kwh_price_eur=round(avg_kwh_price, 4),
+        hp_kwh=round(hp_kwh, 1),
+        hc_kwh=round(hc_kwh, 1),
+        super_hc_kwh=round(super_hc_kwh, 1),
+        red_hp_kwh=round(red_hp_kwh, 1),
+        monthly_totals=monthly_totals,
+        appliance_breakdown=breakdown,
+    )
+
+    solar_metrics = {
+        "ev_solar_charged_kwh": ev_solar_kwh,
+        "battery_self_consumed_kwh": battery_kwh,
+        "virtual_battery_stored_kwh": vb_stored,
+        "virtual_battery_drawn_kwh": vb_drawn,
+        "export_remaining_kwh": export_remaining,
+        "solar_revenue_eur": solar_revenue,
+    }
+    return result, daily_costs, solar_metrics, battery_trace
+
+
+def _compute_kva_analysis(
+    hours: List[_WorkingHour],
+    reference_tariff: TariffDefinition,
+    current_kva: int,
+    days_count: int,
+) -> List[KvaTierAnalysis]:
+    max_recorded = max((h.peak_power_kw for h in hours), default=0.0)
+    current_sub = _subscription_for_kva(reference_tariff, current_kva, days_count)
+
+    results: List[KvaTierAnalysis] = []
+    for tier in KVA_TIERS:
+        # Linky trips strictly above subscribed apparent power; assume cos(phi) ~ 0.96 -> kW limit ~ 0.96 * kVA
+        kw_limit = tier * 0.96
+        exceeded_hours = [h for h in hours if h.peak_power_kw > kw_limit]
+        days_exceeded = len({h.day_key for h in exceeded_hours})
+        max_excess = max((h.peak_power_kw - kw_limit for h in exceeded_hours), default=0.0)
+
+        sheddable = 0
+        for h in exceeded_hours:
+            # Check if shedding EV or heating during that hour brings power below the limit
+            if (h.peak_power_kw - h.ev - h.heating) <= kw_limit:
+                sheddable += 1
+        sheddable_pct = (sheddable / len(exceeded_hours) * 100.0) if exceeded_hours else 100.0
+
+        tier_sub = _subscription_for_kva(reference_tariff, tier, days_count)
+        delta_sub = tier_sub - current_sub
+
+        if len(exceeded_hours) == 0:
+            reco = "Suffisant sans aucun délestage"
+        elif len(exceeded_hours) <= 25 and sheddable_pct >= 80.0:
+            reco = f"Viable avec délestage HA ({len(exceeded_hours)} h/an faciles à écrêter)"
+        elif len(exceeded_hours) <= 80:
+            reco = f"Possible avec délesteur actif ({len(exceeded_hours)} h/an de pics)"
+        else:
+            reco = f"Sous-dimensionné ({len(exceeded_hours)} h/an de dépassement)"
+
+        results.append(
+            KvaTierAnalysis(
+                kva=tier,
+                annual_subscription_eur=round(tier_sub, 2),
+                delta_subscription_vs_current_eur=round(delta_sub, 2),
+                hours_exceeded=len(exceeded_hours),
+                days_exceeded=days_exceeded,
+                max_excess_kw=round(max_excess, 2),
+                max_recorded_kw=round(max_recorded, 2),
+                sheddable_with_ev_or_heating_pct=round(sheddable_pct, 1),
+                recommendation=reco,
+            )
+        )
+    return results
+
+
+def _compute_breakeven(
+    hours: List[_WorkingHour],
+    tariffs: List[TariffDefinition],
+    subscribed_kva: int,
+    days_count: int,
+) -> BreakEvenAnalysis:
+    base_t = next((t for t in tariffs if t.type == "base"), tariffs[0])
+    hphc_t = next((t for t in tariffs if t.type == "tou" and not t.weekend_as_hc), None)
+    tempo_t = next((t for t in tariffs if t.type == "tempo"), None)
+
+    total_imp = sum(h.grid_import for h in hours)
+    hc_hours_set = set(hphc_t.hc_hours if hphc_t else [22, 23, 0, 1, 2, 3, 4, 5])
+    hc_imp = sum(h.grid_import for h in hours if h.hour in hc_hours_set)
+    hc_share_pct = (hc_imp / total_imp * 100.0) if total_imp > 1e-6 else 0.0
+
+    breakeven_pct = 30.0
+    if hphc_t and base_t.type == "base" and total_imp > 1e-6:
+        p_base = base_t.rates["base"]
+        p_hp = hphc_t.rates["hp"]
+        p_hc = hphc_t.rates["hc"]
+        sub_diff = _subscription_for_kva(hphc_t, subscribed_kva, days_count) - _subscription_for_kva(
+            base_t, subscribed_kva, days_count
+        )
+        # Break-even x (HC fraction): total_imp * (x*p_hc + (1-x)*p_hp) + sub_diff = total_imp * p_base
+        denom = p_hp - p_hc
+        if denom > 1e-6:
+            x = (p_hp - p_base + sub_diff / total_imp) / denom
+            breakeven_pct = max(0.0, min(100.0, x * 100.0))
+
+    red_hp_kwh = 0.0
+    if tempo_t:
+        tempo_hc = set(tempo_t.hc_hours or [22, 23, 0, 1, 2, 3, 4, 5])
+        red_hp_kwh = sum(
+            h.grid_import for h in hours if h.tempo_color == "RED" and h.hour not in tempo_hc
+        )
+
+    return BreakEvenAnalysis(
+        current_hc_share_pct=round(hc_share_pct, 1),
+        hphc_breakeven_pct=round(breakeven_pct, 1),
+        is_hphc_profitable=hc_share_pct >= breakeven_pct,
+        tempo_red_hp_share_pct=round((red_hp_kwh / total_imp * 100.0) if total_imp > 0 else 0.0, 2),
+        tempo_red_hp_kwh=round(red_hp_kwh, 1),
+    )
+
+
+def run_simulation(
+    records: List[HourlyRecord],
+    tariffs: List[TariffDefinition],
+    params: WhatIfParams,
+    source_name: str = "demo",
+) -> SimulationResponse:
+    if not records:
+        raise ValueError("Jeu de données vide : impossible de lancer la simulation.")
+
+    base_hours = _prepare_working_hours(records)
+    unique_days = sorted({h.day_key for h in base_hours})
+    days_count = max(1, len(unique_days))
+    months = sorted({h.month_key for h in base_hours})
+
+    # Count Tempo days across calendar days
+    day_color_map: Dict[str, TempoColor] = {}
+    for r in records:
+        day_color_map[r.timestamp.date().isoformat()] = r.tempo_color
+
+    dataset_summary = DatasetSummary(
+        source=source_name,
+        hours_count=len(base_hours),
+        days_count=days_count,
+        start_date=unique_days[0],
+        end_date=unique_days[-1],
+        total_import_kwh=round(sum(h.grid_import for h in base_hours), 1),
+        total_export_kwh=round(sum(h.grid_export for h in base_hours), 1),
+        total_ev_kwh=round(sum(h.ev for h in base_hours), 1),
+        total_heating_kwh=round(sum(h.heating for h in base_hours), 1),
+        total_freezer_kwh=round(sum(h.freezer for h in base_hours), 1),
+        tempo_days_blue=sum(1 for c in day_color_map.values() if c == "BLUE"),
+        tempo_days_white=sum(1 for c in day_color_map.values() if c == "WHITE"),
+        tempo_days_red=sum(1 for c in day_color_map.values() if c == "RED"),
+    )
+
+    results: List[TariffResult] = []
+    daily_costs_by_tariff: Dict[str, Dict[str, float]] = {}
+    solar_metrics_by_tariff: Dict[str, Dict[str, float]] = {}
+    battery_traces_by_tariff: Dict[str, List[_BatteryHourTrace]] = {}
+
+    for tariff in tariffs:
+        res, daily_costs, solar_m, bat_trace = _simulate_single_tariff(
+            base_hours, tariff, params, days_count
+        )
+        results.append(res)
+        daily_costs_by_tariff[tariff.id] = daily_costs
+        solar_metrics_by_tariff[tariff.id] = solar_m
+        battery_traces_by_tariff[tariff.id] = bat_trace
+
+    results.sort(key=lambda r: r.net_total_eur)
+    best = results[0]
+
+    current_id = (
+        params.current_tariff_id
+        if any(r.tariff_id == params.current_tariff_id for r in results)
+        else results[-1].tariff_id
+    )
+    current = next(r for r in results if r.tariff_id == current_id)
+
+    for r in results:
+        r.delta_vs_current_eur = round(r.net_total_eur - current.net_total_eur, 2)
+        r.delta_vs_best_eur = round(r.net_total_eur - best.net_total_eur, 2)
+
+    annual_savings = round(current.net_total_eur - best.net_total_eur, 2)
+
+    # Hourly average profile (24h)
+    hour_buckets: Dict[int, List[_WorkingHour]] = defaultdict(list)
+    for h in base_hours:
+        hour_buckets[h.hour].append(h)
+
+    hourly_profile: List[HourlyProfilePoint] = []
+    for hr in range(24):
+        pts = hour_buckets.get(hr, [])
+        n = max(1, len(pts))
+        hourly_profile.append(
+            HourlyProfilePoint(
+                hour=hr,
+                grid_import_kwh=round(sum(p.grid_import for p in pts) / n, 3),
+                grid_export_kwh=round(sum(p.grid_export for p in pts) / n, 3),
+                ev_kwh=round(sum(p.ev for p in pts) / n, 3),
+                heating_kwh=round(sum(p.heating for p in pts) / n, 3),
+                freezer_kwh=round(sum(p.freezer for p in pts) / n, 3),
+                other_kwh=round(sum(p.other for p in pts) / n, 3),
+            )
+        )
+
+    # Top 10 most expensive days (sorted by current contract cost)
+    day_totals: Dict[str, Dict[str, float]] = defaultdict(
+        lambda: {"imp": 0.0, "ev": 0.0, "heat": 0.0, "exp": 0.0}
+    )
+    for h in base_hours:
+        d = day_totals[h.day_key]
+        d["imp"] += h.grid_import
+        d["ev"] += h.ev
+        d["heat"] += h.heating
+        d["exp"] += h.grid_export
+
+    tempo_id = next((t.id for t in tariffs if t.type == "tempo"), best.tariff_id)
+    cur_daily = daily_costs_by_tariff[current_id]
+    best_daily = daily_costs_by_tariff[best.tariff_id]
+    tempo_daily = daily_costs_by_tariff[tempo_id]
+
+    expensive_days: List[ExpensiveDay] = []
+    for d_key, vals in day_totals.items():
+        expensive_days.append(
+            ExpensiveDay(
+                date=d_key,
+                tempo_color=day_color_map.get(d_key, "BLUE"),
+                total_kwh=round(vals["imp"], 1),
+                ev_kwh=round(vals["ev"], 1),
+                heating_kwh=round(vals["heat"], 1),
+                export_kwh=round(vals["exp"], 1),
+                cost_current_eur=round(cur_daily.get(d_key, 0.0), 2),
+                cost_best_eur=round(best_daily.get(d_key, 0.0), 2),
+                cost_tempo_eur=round(tempo_daily.get(d_key, 0.0), 2),
+            )
+        )
+    expensive_days.sort(key=lambda d: d.cost_current_eur, reverse=True)
+    top_expensive_days = expensive_days[:10]
+
+    # kVA analysis using current tariff's subscription grid
+    current_tariff_def = next(t for t in tariffs if t.id == current_id)
+    kva_analysis = _compute_kva_analysis(base_hours, current_tariff_def, params.subscribed_kva, days_count)
+
+    # Break-even analysis
+    breakeven = _compute_breakeven(base_hours, tariffs, params.subscribed_kva, days_count)
+
+    # Solar summary from the best tariff's simulation
+    best_solar = solar_metrics_by_tariff[best.tariff_id]
+    solar_summary = SolarSummary(
+        total_import_kwh=dataset_summary.total_import_kwh,
+        total_export_kwh=dataset_summary.total_export_kwh,
+        battery_self_consumed_kwh=round(best_solar["battery_self_consumed_kwh"], 1),
+        ev_solar_charged_kwh=round(best_solar["ev_solar_charged_kwh"], 1),
+        virtual_battery_stored_kwh=round(best_solar["virtual_battery_stored_kwh"], 1),
+        virtual_battery_drawn_kwh=round(best_solar["virtual_battery_drawn_kwh"], 1),
+        export_remaining_kwh=round(best_solar["export_remaining_kwh"], 1),
+        solar_revenue_eur=round(best_solar["solar_revenue_eur"], 2),
+    )
+
+    # Battery purchase ROI & daily/monthly/hourly utilization analysis
+    battery_analysis: Optional[BatteryAnalysis] = None
+    if params.battery_capacity_kwh > 0.0:
+        battery_analysis = _compute_battery_analysis(
+            base_hours=base_hours,
+            tariffs=tariffs,
+            results_with_bat=results,
+            traces_by_tariff=battery_traces_by_tariff,
+            reference_result=best,
+            params=params,
+            days_count=days_count,
+            months=months,
+            day_color_map=day_color_map,
+        )
+
+    return SimulationResponse(
+        dataset=dataset_summary,
+        params=params,
+        best_tariff_id=best.tariff_id,
+        current_tariff_id=current_id,
+        annual_savings_eur=annual_savings,
+        tariffs=results,
+        months=months,
+        kva_analysis=kva_analysis,
+        breakeven=breakeven,
+        solar_summary=solar_summary,
+        hourly_profile=hourly_profile,
+        top_expensive_days=top_expensive_days,
+        battery_analysis=battery_analysis,
+    )
+
+
+def _compute_battery_analysis(
+    base_hours: List[_WorkingHour],
+    tariffs: List[TariffDefinition],
+    results_with_bat: List[TariffResult],
+    traces_by_tariff: Dict[str, List[_BatteryHourTrace]],
+    reference_result: TariffResult,
+    params: WhatIfParams,
+    days_count: int,
+    months: List[str],
+    day_color_map: Dict[str, TempoColor],
+) -> BatteryAnalysis:
+    """
+    Computes exact battery ROI vs no-battery baseline (including lost OA export revenue
+    and roundtrip efficiency losses) plus hourly, monthly, and daily utilization curves.
+    """
+    cap = params.battery_capacity_kwh
+    price = params.battery_price_eur
+    lifespan = params.battery_lifespan_years
+    annual_scale = 365.0 / max(1, days_count)
+
+    no_bat_params = params.model_copy(update={"battery_capacity_kwh": 0.0})
+    baseline_by_id: Dict[str, TariffResult] = {}
+    for t in tariffs:
+        base_res, _, _, _ = _simulate_single_tariff(base_hours, t, no_bat_params, days_count)
+        baseline_by_id[t.id] = base_res
+
+    roi_by_tariff: List[BatteryTariffRoi] = []
+    for res in results_with_bat:
+        base_res = baseline_by_id[res.tariff_id]
+        trace = traces_by_tariff[res.tariff_id]
+        discharged_period = sum(pt.discharged_kwh for pt in trace)
+        discharged_annual = discharged_period * annual_scale
+
+        net_savings_annual = (base_res.net_total_eur - res.net_total_eur) * annual_scale
+        lost_export_annual = (base_res.solar_revenue_eur - res.solar_revenue_eur) * annual_scale
+        gross_import_savings_annual = (base_res.energy_cost_eur - res.energy_cost_eur) * annual_scale
+
+        payback = round(price / net_savings_annual, 1) if (price > 0 and net_savings_annual > 1.0) else (0.0 if price == 0 else None)
+        net_profit_life = net_savings_annual * lifespan - price
+        cycles_per_year = discharged_annual / cap if cap > 0 else 0.0
+        total_life_kwh = discharged_annual * lifespan
+        lcos = round(price / total_life_kwh, 4) if (price > 0 and total_life_kwh > 1.0) else (0.0 if price == 0 else None)
+
+        roi_by_tariff.append(
+            BatteryTariffRoi(
+                tariff_id=res.tariff_id,
+                tariff_name=res.name,
+                cost_without_battery_eur=base_res.net_total_eur,
+                cost_with_battery_eur=res.net_total_eur,
+                annual_net_savings_eur=round(net_savings_annual, 2),
+                lost_export_revenue_eur=round(lost_export_annual, 2),
+                gross_import_savings_eur=round(gross_import_savings_annual, 2),
+                payback_years=payback,
+                net_profit_over_lifespan_eur=round(net_profit_life, 2),
+                equivalent_cycles_per_year=round(cycles_per_year, 1),
+                lcos_eur_per_kwh=lcos,
+            )
+        )
+
+    roi_by_tariff.sort(key=lambda r: r.annual_net_savings_eur, reverse=True)
+
+    # Detailed telemetry on the reference (best) tariff
+    ref_id = reference_result.tariff_id
+    ref_trace = traces_by_tariff[ref_id]
+    ref_base = baseline_by_id[ref_id]
+    ref_roi = next(r for r in roi_by_tariff if r.tariff_id == ref_id)
+
+    total_ch_solar = sum(pt.charged_solar_kwh for pt in ref_trace)
+    total_ch_grid = sum(pt.charged_grid_kwh for pt in ref_trace)
+    total_dis = sum(pt.discharged_kwh for pt in ref_trace)
+
+    # 24-hour average SOC & charge/discharge profile
+    by_hour: Dict[int, List[_BatteryHourTrace]] = defaultdict(list)
+    by_day: Dict[str, List[_BatteryHourTrace]] = defaultdict(list)
+    by_month: Dict[str, List[_BatteryHourTrace]] = defaultdict(list)
+    for pt in ref_trace:
+        by_hour[pt.hour].append(pt)
+        by_day[pt.day_key].append(pt)
+        by_month[pt.month_key].append(pt)
+
+    hourly_profile: List[BatteryHourlyPoint] = []
+    for hr in range(24):
+        pts = by_hour.get(hr, [])
+        n = max(1, len(pts))
+        hourly_profile.append(
+            BatteryHourlyPoint(
+                hour=hr,
+                avg_soc_pct=round(sum(p.soc_pct for p in pts) / n, 1),
+                avg_charge_solar_kwh=round(sum(p.charged_solar_kwh for p in pts) / n, 3),
+                avg_charge_grid_kwh=round(sum(p.charged_grid_kwh for p in pts) / n, 3),
+                avg_discharge_kwh=round(sum(p.discharged_kwh for p in pts) / n, 3),
+            )
+        )
+
+    # Daily utilization series
+    daily_usage: List[BatteryDailyPoint] = []
+    days_used = 0
+    days_full = 0
+    peak_socs: List[float] = []
+    month_daily_peaks: Dict[str, List[float]] = defaultdict(list)
+
+    for d_key in sorted(by_day.keys()):
+        pts = by_day[d_key]
+        soc_min = min(p.soc_pct for p in pts)
+        soc_max = max(p.soc_pct for p in pts)
+        ch_sol = sum(p.charged_solar_kwh for p in pts)
+        ch_grd = sum(p.charged_grid_kwh for p in pts)
+        dis = sum(p.discharged_kwh for p in pts)
+        cycles = dis / cap if cap > 0 else 0.0
+
+        if dis >= 0.1 * cap:
+            days_used += 1
+        if soc_max >= 90.0:
+            days_full += 1
+        peak_socs.append(soc_max)
+        month_daily_peaks[d_key[:7]].append(soc_max)
+
+        daily_usage.append(
+            BatteryDailyPoint(
+                date=d_key,
+                tempo_color=day_color_map.get(d_key, "BLUE"),
+                soc_min_pct=round(soc_min, 1),
+                soc_max_pct=round(soc_max, 1),
+                charged_solar_kwh=round(ch_sol, 2),
+                charged_grid_kwh=round(ch_grd, 2),
+                discharged_kwh=round(dis, 2),
+                cycles=round(cycles, 2),
+            )
+        )
+
+    # Monthly utilization & exact monthly € savings
+    monthly_usage: List[BatteryMonthlyPoint] = []
+    for m in months:
+        pts = by_month.get(m, [])
+        ch_sol_m = sum(p.charged_solar_kwh for p in pts)
+        ch_grd_m = sum(p.charged_grid_kwh for p in pts)
+        dis_m = sum(p.discharged_kwh for p in pts)
+        m_peaks = month_daily_peaks.get(m, [0.0])
+        m_savings = ref_base.monthly_totals.get(m, 0.0) - reference_result.monthly_totals.get(m, 0.0)
+        monthly_usage.append(
+            BatteryMonthlyPoint(
+                month=m,
+                charged_solar_kwh=round(ch_sol_m, 1),
+                charged_grid_kwh=round(ch_grd_m, 1),
+                discharged_kwh=round(dis_m, 1),
+                avg_max_soc_pct=round(sum(m_peaks) / max(1, len(m_peaks)), 1),
+                cycles=round(dis_m / cap if cap > 0 else 0.0, 1),
+                net_savings_eur=round(m_savings, 2),
+            )
+        )
+
+    return BatteryAnalysis(
+        reference_tariff_id=ref_id,
+        reference_tariff_name=reference_result.name,
+        capacity_kwh=cap,
+        purchase_price_eur=round(price, 2),
+        lifespan_years=lifespan,
+        roundtrip_eff=params.battery_roundtrip_eff,
+        grid_arbitrage_enabled=params.battery_grid_arbitrage,
+        total_charged_solar_kwh=round(total_ch_solar, 1),
+        total_charged_grid_kwh=round(total_ch_grid, 1),
+        total_discharged_kwh=round(total_dis, 1),
+        annual_gross_import_savings_eur=ref_roi.gross_import_savings_eur,
+        annual_lost_export_revenue_eur=ref_roi.lost_export_revenue_eur,
+        annual_net_savings_eur=ref_roi.annual_net_savings_eur,
+        amortized_annual_cost_eur=round(price / lifespan, 2),
+        payback_years=ref_roi.payback_years,
+        net_profit_over_lifespan_eur=ref_roi.net_profit_over_lifespan_eur,
+        lcos_eur_per_kwh=ref_roi.lcos_eur_per_kwh,
+        equivalent_full_cycles_per_year=ref_roi.equivalent_cycles_per_year,
+        projected_lifetime_cycles=round(ref_roi.equivalent_cycles_per_year * lifespan, 0),
+        days_used=days_used,
+        days_full_charge=days_full,
+        avg_daily_discharged_kwh=round(total_dis / max(1, days_count), 2),
+        avg_daily_peak_soc_pct=round(sum(peak_socs) / max(1, len(peak_socs)), 1),
+        hourly_profile=hourly_profile,
+        monthly_usage=monthly_usage,
+        daily_usage=daily_usage,
+        roi_by_tariff=roi_by_tariff,
+    )

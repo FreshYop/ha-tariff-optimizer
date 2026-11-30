@@ -1,0 +1,215 @@
+from __future__ import annotations
+
+import logging
+import os
+from pathlib import Path
+from typing import List, Optional
+
+from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from app.demo_data import generate_realistic_demo_dataset
+from app.ha_client import (
+    HomeAssistantClient,
+    is_running_in_ha_addon,
+    load_ha_config,
+    parse_enedis_csv,
+    save_ha_config,
+)
+from app.models import HAConfig, HourlyRecord, SimulationResponse, WhatIfParams
+from app.simulator import run_simulation
+from app.tariffs import load_tariffs, reset_custom_tariffs, save_custom_tariffs
+from app.tempo import TempoCalendarService
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+logger = logging.getLogger(__name__)
+
+APP_DIR = Path(__file__).resolve().parent
+STATIC_DIR = APP_DIR / "static"
+DATA_DIR = Path(os.environ.get("DATA_DIR", str(APP_DIR.parent / ".data")))
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+
+class AppState:
+    def __init__(self) -> None:
+        self.config: HAConfig = load_ha_config(DATA_DIR)
+        self.tempo_service = TempoCalendarService(DATA_DIR)
+        self.tariffs, self.tariffs_yaml = load_tariffs(DATA_DIR)
+        self.records: List[HourlyRecord] = generate_realistic_demo_dataset(days=365)
+        self.source_name: str = "Jeu de données réaliste (Démo 6 kWc + VE + Chauffage)"
+        self.last_simulation: Optional[SimulationResponse] = None
+
+
+state = AppState()
+
+app = FastAPI(
+    title="Home Assistant Tariff Optimizer",
+    version="1.0.0",
+    description="Comparateur rétrospectif d'abonnements électriques & simulateur What-If pour Home Assistant.",
+)
+
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+class TariffsUpdateRequest(BaseModel):
+    yaml_text: str
+
+
+@app.get("/", include_in_schema=False)
+async def index() -> FileResponse:
+    return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/api/status")
+async def get_status():
+    return {
+        "in_ha_addon": is_running_in_ha_addon(),
+        "source_name": state.source_name,
+        "hours_loaded": len(state.records),
+        "tariffs_count": len(state.tariffs),
+        "config": state.config.model_dump(exclude={"ha_token"}),
+        "has_token": bool(state.config.ha_token or os.environ.get("SUPERVISOR_TOKEN")),
+    }
+
+
+@app.post("/api/simulate", response_model=SimulationResponse)
+async def simulate(params: WhatIfParams) -> SimulationResponse:
+    try:
+        res = run_simulation(
+            records=state.records,
+            tariffs=state.tariffs,
+            params=params,
+            source_name=state.source_name,
+        )
+        state.last_simulation = res
+        return res
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/tariffs")
+async def get_tariffs():
+    return {
+        "yaml_text": state.tariffs_yaml,
+        "tariffs": [t.model_dump() for t in state.tariffs],
+    }
+
+
+@app.put("/api/tariffs")
+async def update_tariffs(req: TariffsUpdateRequest):
+    try:
+        tariffs = save_custom_tariffs(DATA_DIR, req.yaml_text)
+        state.tariffs = tariffs
+        state.tariffs_yaml = req.yaml_text
+        return {"status": "ok", "count": len(tariffs), "tariffs": [t.model_dump() for t in tariffs]}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"YAML invalide : {exc}") from exc
+
+
+@app.post("/api/tariffs/reset")
+async def reset_tariffs():
+    tariffs, yaml_text = reset_custom_tariffs(DATA_DIR)
+    state.tariffs = tariffs
+    state.tariffs_yaml = yaml_text
+    return {"status": "ok", "yaml_text": yaml_text, "count": len(tariffs)}
+
+
+@app.get("/api/config")
+async def get_config():
+    data = state.config.model_dump()
+    if data.get("ha_token"):
+        data["ha_token"] = "••••••••"
+    return data
+
+
+@app.put("/api/config")
+async def update_config(new_cfg: HAConfig):
+    # Preserve existing token if user sent masked placeholder
+    if new_cfg.ha_token == "••••••••":
+        new_cfg.ha_token = state.config.ha_token
+    state.config = new_cfg
+    save_ha_config(DATA_DIR, new_cfg)
+    return {"status": "ok"}
+
+
+@app.post("/api/ha/test")
+async def test_ha_connection(cfg: Optional[HAConfig] = None):
+    effective = cfg or state.config
+    if effective.ha_token == "••••••••":
+        effective.ha_token = state.config.ha_token
+    client = HomeAssistantClient(effective)
+    return await client.test_connection()
+
+
+@app.post("/api/ha/sync")
+async def sync_from_ha(cfg: Optional[HAConfig] = None):
+    effective = cfg or state.config
+    if effective.ha_token == "••••••••":
+        effective.ha_token = state.config.ha_token
+    client = HomeAssistantClient(effective)
+    try:
+        records = await client.fetch_hourly_statistics(state.tempo_service)
+        state.records = records
+        state.source_name = f"Home Assistant ({effective.grid_import_entity})"
+        return {
+            "status": "ok",
+            "hours_loaded": len(records),
+            "source_name": state.source_name,
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/ha/publish-sensors")
+async def publish_sensors():
+    if not state.last_simulation:
+        state.last_simulation = run_simulation(
+            state.records,
+            state.tariffs,
+            WhatIfParams(
+                subscribed_kva=state.config.subscribed_kva,
+                current_tariff_id=state.config.current_tariff_id,
+                solar_export_price_eur=state.config.solar_export_price_eur,
+            ),
+            source_name=state.source_name,
+        )
+    client = HomeAssistantClient(state.config)
+    try:
+        return await client.publish_summary_sensors(state.last_simulation)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/data/demo")
+async def load_demo_data():
+    state.records = generate_realistic_demo_dataset(days=365)
+    state.source_name = "Jeu de données réaliste (Démo 6 kWc + VE + Chauffage)"
+    return {"status": "ok", "hours_loaded": len(state.records), "source_name": state.source_name}
+
+
+@app.post("/api/data/import-enedis")
+async def import_enedis_csv(file: UploadFile = File(...)):
+    try:
+        raw_bytes = await file.read()
+        try:
+            text = raw_bytes.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = raw_bytes.decode("latin-1")
+        records = await parse_enedis_csv(text, state.tempo_service)
+        state.records = records
+        state.source_name = f"Import CSV Enedis ({file.filename or 'export.csv'})"
+        return {
+            "status": "ok",
+            "hours_loaded": len(records),
+            "source_name": state.source_name,
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Erreur import CSV : {exc}") from exc
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(_, exc: Exception):
+    logger.exception("Unhandled error: %s", exc)
+    return JSONResponse(status_code=500, content={"detail": str(exc)})

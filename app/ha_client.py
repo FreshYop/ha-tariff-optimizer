@@ -1,0 +1,454 @@
+from __future__ import annotations
+
+import csv
+import io
+import json
+import logging
+import os
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import httpx
+import websockets
+
+from app.models import HAConfig, HourlyRecord, SimulationResponse
+from app.tempo import TempoCalendarService
+
+logger = logging.getLogger(__name__)
+
+
+def is_running_in_ha_addon() -> bool:
+    return bool(os.environ.get("SUPERVISOR_TOKEN"))
+
+
+def get_effective_ha_credentials(config: HAConfig) -> Tuple[str, str]:
+    supervisor_token = os.environ.get("SUPERVISOR_TOKEN", "")
+    if supervisor_token and not config.ha_url:
+        return "http://supervisor/core", supervisor_token
+    url = config.ha_url.rstrip("/")
+    token = config.ha_token or supervisor_token
+    return url, token
+
+
+def load_ha_config(data_dir: Path) -> HAConfig:
+    """Loads config from HA add-on /data/options.json or standalone /data/config.json."""
+    config_file = data_dir / "config.json"
+    addon_options = Path("/data/options.json")
+
+    base_data: Dict[str, Any] = {}
+    if addon_options.exists():
+        try:
+            base_data.update(json.loads(addon_options.read_text(encoding="utf-8")))
+        except Exception as exc:
+            logger.warning("Failed to read /data/options.json: %s", exc)
+
+    if config_file.exists():
+        try:
+            base_data.update(json.loads(config_file.read_text(encoding="utf-8")))
+        except Exception as exc:
+            logger.warning("Failed to read %s: %s", config_file, exc)
+
+    # Filter unknown keys gracefully
+    valid_fields = set(HAConfig.model_fields.keys())
+    filtered = {k: v for k, v in base_data.items() if k in valid_fields and v is not None}
+    return HAConfig(**filtered)
+
+
+def save_ha_config(data_dir: Path, config: HAConfig) -> None:
+    data_dir.mkdir(parents=True, exist_ok=True)
+    config_file = data_dir / "config.json"
+    config_file.write_text(config.model_dump_json(indent=2), encoding="utf-8")
+
+
+class HomeAssistantClient:
+    """Connects to Home Assistant REST & WebSocket APIs for Long-Term Statistics and sensor publishing."""
+
+    def __init__(self, config: HAConfig) -> None:
+        self.config = config
+        self.base_url, self.token = get_effective_ha_credentials(config)
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.base_url and self.token)
+
+    def _headers(self) -> Dict[str, str]:
+        return {
+            "Authorization": f"Bearer {self.token}",
+            "Content-Type": "application/json",
+        }
+
+    def _ws_url(self) -> str:
+        if self.base_url.startswith("https://"):
+            return "wss://" + self.base_url[len("https://") :] + "/api/websocket"
+        if self.base_url.startswith("http://"):
+            return "ws://" + self.base_url[len("http://") :] + "/api/websocket"
+        return self.base_url + "/api/websocket"
+
+    async def test_connection(self) -> Dict[str, Any]:
+        if not self.configured:
+            return {
+                "connected": False,
+                "message": "URL ou jeton d'accès Home Assistant manquant.",
+                "energy_entities": [],
+                "power_entities": [],
+            }
+        try:
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                resp = await client.get(f"{self.base_url}/api/", headers=self._headers())
+                resp.raise_for_status()
+                states_resp = await client.get(f"{self.base_url}/api/states", headers=self._headers())
+                states_resp.raise_for_status()
+                states = states_resp.json()
+
+            energy_entities = []
+            power_entities = []
+            for st in states:
+                eid = st.get("entity_id", "")
+                attrs = st.get("attributes", {})
+                dc = attrs.get("device_class")
+                unit = attrs.get("unit_of_measurement", "")
+                friendly = attrs.get("friendly_name", eid)
+                if dc == "energy" or unit in ("kWh", "Wh"):
+                    energy_entities.append({"entity_id": eid, "name": friendly, "unit": unit})
+                elif dc == "power" or unit in ("W", "kW", "VA"):
+                    power_entities.append({"entity_id": eid, "name": friendly, "unit": unit})
+
+            energy_entities.sort(key=lambda x: x["entity_id"])
+            power_entities.sort(key=lambda x: x["entity_id"])
+            return {
+                "connected": True,
+                "message": "Connexion Home Assistant établie avec succès.",
+                "energy_entities": energy_entities,
+                "power_entities": power_entities,
+            }
+        except Exception as exc:
+            return {
+                "connected": False,
+                "message": f"Erreur de connexion Home Assistant : {exc}",
+                "energy_entities": [],
+                "power_entities": [],
+            }
+
+    async def fetch_hourly_statistics(
+        self, tempo_service: TempoCalendarService
+    ) -> List[HourlyRecord]:
+        if not self.configured:
+            raise ValueError("Home Assistant n'est pas configuré (URL/Token manquant).")
+
+        entity_map: Dict[str, str] = {}
+        if self.config.grid_import_entity:
+            entity_map["grid_import"] = self.config.grid_import_entity.strip()
+        if self.config.grid_export_entity:
+            entity_map["grid_export"] = self.config.grid_export_entity.strip()
+        if self.config.ev_entity:
+            entity_map["ev"] = self.config.ev_entity.strip()
+        if self.config.heating_entity:
+            entity_map["heating"] = self.config.heating_entity.strip()
+        if self.config.freezer_entity:
+            entity_map["freezer"] = self.config.freezer_entity.strip()
+        if self.config.power_peak_entity:
+            entity_map["power_peak"] = self.config.power_peak_entity.strip()
+
+        if "grid_import" not in entity_map:
+            raise ValueError("L'entité de soutirage global (grid_import_entity) est obligatoire.")
+
+        # Fetch unit metadata via REST to handle Wh -> kWh and W -> kW seamlessly
+        units: Dict[str, str] = {}
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            for eid in set(entity_map.values()):
+                try:
+                    r = await client.get(f"{self.base_url}/api/states/{eid}", headers=self._headers())
+                    if r.status_code == 200:
+                        units[eid] = r.json().get("attributes", {}).get("unit_of_measurement", "")
+                except Exception:
+                    pass
+
+        end_time = datetime.now(timezone.utc)
+        start_time = end_time - timedelta(days=self.config.days_history)
+        stat_ids = list(set(entity_map.values()))
+
+        ws_url = self._ws_url()
+        # Note: Supervisor WS endpoint is ws://supervisor/core/websocket
+        if self.base_url == "http://supervisor/core":
+            ws_url = "ws://supervisor/core/websocket"
+
+        async with websockets.connect(ws_url, max_size=64 * 1024 * 1024) as ws:
+            hello = json.loads(await ws.recv())
+            if hello.get("type") == "auth_required":
+                await ws.send(json.dumps({"type": "auth", "access_token": self.token}))
+                auth_res = json.loads(await ws.recv())
+                if auth_res.get("type") != "auth_ok":
+                    raise RuntimeError(f"Échec authentification WebSocket HA : {auth_res}")
+
+            req = {
+                "id": 1,
+                "type": "recorder/statistics_during_period",
+                "start_time": start_time.isoformat(),
+                "end_time": end_time.isoformat(),
+                "statistic_ids": stat_ids,
+                "period": "hour",
+                "types": ["change", "max", "mean"],
+            }
+            await ws.send(json.dumps(req))
+            raw_res = json.loads(await ws.recv())
+            if not raw_res.get("success"):
+                raise RuntimeError(f"Erreur HA statistics_during_period : {raw_res.get('error')}")
+            stats_by_entity: Dict[str, List[Dict[str, Any]]] = raw_res.get("result") or {}
+
+        # Merge hourly buckets keyed by naive local hour
+        buckets: Dict[datetime, Dict[str, float]] = {}
+        for role, eid in entity_map.items():
+            unit = units.get(eid, "")
+            is_wh = unit == "Wh"
+            is_w = unit in ("W", "VA")
+            for pt in stats_by_entity.get(eid, []):
+                start_val = pt.get("start")
+                if start_val is None:
+                    continue
+                if isinstance(start_val, (int, float)):
+                    # HA returns milliseconds since epoch in newer versions, seconds in older ones
+                    ts_sec = start_val / 1000.0 if start_val > 1e11 else float(start_val)
+                    dt = datetime.fromtimestamp(ts_sec).replace(minute=0, second=0, microsecond=0)
+                else:
+                    dt = datetime.fromisoformat(str(start_val).replace("Z", "+00:00")).astimezone().replace(
+                        tzinfo=None, minute=0, second=0, microsecond=0
+                    )
+
+                bucket = buckets.setdefault(dt, {})
+                if role == "power_peak":
+                    val = pt.get("max") if pt.get("max") is not None else pt.get("mean")
+                    if val is not None:
+                        kw = float(val) / 1000.0 if is_w else float(val)
+                        bucket["peak_power_kw"] = max(0.0, kw)
+                else:
+                    val = pt.get("change")
+                    if val is not None:
+                        kwh = float(val) / 1000.0 if is_wh else float(val)
+                        bucket[role] = max(0.0, kwh)
+
+        if not buckets:
+            raise ValueError(
+                "Aucune statistique horaire trouvée dans Home Assistant pour ces entités. "
+                "Vérifiez que l'entité a bien un state_class 'total_increasing' ou 'measurement'."
+            )
+
+        sorted_hours = sorted(buckets.keys())
+        tempo_cal = await tempo_service.get_calendar([dt.date() for dt in sorted_hours], allow_remote=True)
+
+        records: List[HourlyRecord] = []
+        for dt in sorted_hours:
+            b = buckets[dt]
+            records.append(
+                HourlyRecord(
+                    timestamp=dt,
+                    grid_import_kwh=round(b.get("grid_import", 0.0), 4),
+                    grid_export_kwh=round(b.get("grid_export", 0.0), 4),
+                    ev_kwh=round(b.get("ev", 0.0), 4),
+                    heating_kwh=round(b.get("heating", 0.0), 4),
+                    freezer_kwh=round(b.get("freezer", 0.0), 4),
+                    peak_power_kw=round(b["peak_power_kw"], 3) if "peak_power_kw" in b else None,
+                    tempo_color=tempo_cal.get(dt.date().isoformat(), "BLUE"),
+                )
+            )
+        return records
+
+    async def publish_summary_sensors(self, sim: SimulationResponse) -> Dict[str, Any]:
+        """Publishes key optimization KPIs back to Home Assistant as native sensor entities."""
+        if not self.configured:
+            raise ValueError("Home Assistant n'est pas configuré.")
+
+        best = next(t for t in sim.tariffs if t.tariff_id == sim.best_tariff_id)
+        current = next(
+            (t for t in sim.tariffs if t.tariff_id == sim.current_tariff_id),
+            best,
+        )
+        optimal_kva = min(
+            (k for k in sim.kva_analysis if k.hours_exceeded <= 15),
+            key=lambda k: k.kva,
+            default=sim.kva_analysis[-1],
+        )
+
+        payloads = [
+            (
+                "sensor.tariff_optimizer_best_offer",
+                {
+                    "state": best.name,
+                    "attributes": {
+                        "friendly_name": "Tariff Optimizer — Meilleure offre",
+                        "icon": "mdi:trophy-outline",
+                        "tariff_id": best.tariff_id,
+                        "provider": best.provider,
+                        "net_total_eur": best.net_total_eur,
+                        "annual_savings_eur": sim.annual_savings_eur,
+                        "current_offer": current.name,
+                        "current_total_eur": current.net_total_eur,
+                        "period_days": sim.dataset.days_count,
+                    },
+                },
+            ),
+            (
+                "sensor.tariff_optimizer_annual_savings",
+                {
+                    "state": round(sim.annual_savings_eur, 2),
+                    "attributes": {
+                        "friendly_name": "Tariff Optimizer — Économie annuelle potentielle",
+                        "unit_of_measurement": "€",
+                        "device_class": "monetary",
+                        "icon": "mdi:piggy-bank-outline",
+                        "best_offer": best.name,
+                        "current_offer": current.name,
+                    },
+                },
+            ),
+            (
+                "sensor.tariff_optimizer_optimal_kva",
+                {
+                    "state": optimal_kva.kva,
+                    "attributes": {
+                        "friendly_name": "Tariff Optimizer — Puissance kVA recommandée",
+                        "unit_of_measurement": "kVA",
+                        "icon": "mdi:gauge",
+                        "hours_exceeded": optimal_kva.hours_exceeded,
+                        "recommendation": optimal_kva.recommendation,
+                    },
+                },
+            ),
+        ]
+
+        published = []
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            for eid, body in payloads:
+                resp = await client.post(
+                    f"{self.base_url}/api/states/{eid}",
+                    headers=self._headers(),
+                    json=body,
+                )
+                resp.raise_for_status()
+                published.append(eid)
+
+        return {"published": published, "count": len(published)}
+
+
+async def parse_enedis_csv(
+    csv_text: str, tempo_service: TempoCalendarService
+) -> List[HourlyRecord]:
+    """
+    Parses an Enedis Linky CSV export (30-min load curve or hourly kWh) into HourlyRecords.
+    Supports French semicolon-separated files (Horodate;Valeur) and comma-separated variants.
+    """
+    lines = [ln for ln in csv_text.splitlines() if ln.strip()]
+    if not lines:
+        raise ValueError("Fichier CSV vide.")
+
+    # Locate the header line (Enedis files often include metadata lines before the table)
+    header_idx = 0
+    delimiter = ";"
+    for idx, ln in enumerate(lines[:25]):
+        low = ln.lower()
+        if ("horodate" in low or "date" in low) and (";" in ln or "," in ln):
+            header_idx = idx
+            delimiter = ";" if ln.count(";") >= ln.count(",") else ","
+            break
+
+    reader = csv.DictReader(io.StringIO("\n".join(lines[header_idx:])), delimiter=delimiter)
+    if not reader.fieldnames:
+        raise ValueError("Impossible de lire les colonnes du CSV Enedis.")
+
+    field_map = {f.strip().lower(): f for f in reader.fieldnames if f}
+    date_col = next(
+        (field_map[k] for k in field_map if "horodate" in k or "date" in k or "timestamp" in k),
+        None,
+    )
+    val_col = next(
+        (
+            field_map[k]
+            for k in field_map
+            if any(tok in k for tok in ("valeur", "value", "conso", "import", "kwh", "puissance"))
+        ),
+        None,
+    )
+    export_col = next(
+        (field_map[k] for k in field_map if any(tok in k for tok in ("inject", "export", "surplus"))),
+        None,
+    )
+
+    if not date_col or not val_col:
+        raise ValueError(
+            f"Colonnes date/valeur non détectées. Colonnes trouvées : {list(reader.fieldnames)}"
+        )
+
+    is_watts = "w" in val_col.lower() and "kwh" not in val_col.lower()
+
+    hourly_import: Dict[datetime, List[float]] = {}
+    hourly_export: Dict[datetime, float] = {}
+    hourly_peak_kw: Dict[datetime, float] = {}
+
+    for row in reader:
+        raw_dt = (row.get(date_col) or "").strip()
+        raw_val = (row.get(val_col) or "").strip().replace(",", ".")
+        if not raw_dt or not raw_val:
+            continue
+        try:
+            val = float(raw_val)
+        except ValueError:
+            continue
+
+        dt = _parse_flexible_datetime(raw_dt)
+        if dt is None:
+            continue
+        hour_dt = dt.replace(minute=0, second=0, microsecond=0)
+
+        # Detect 30-min power in Watts (Enedis load curve gives average power in W per 30-min step)
+        if is_watts or val > 50.0:
+            kw = val / 1000.0
+            hourly_import.setdefault(hour_dt, []).append(kw)
+            hourly_peak_kw[hour_dt] = max(hourly_peak_kw.get(hour_dt, 0.0), kw)
+        else:
+            hourly_import.setdefault(hour_dt, []).append(val)
+            hourly_peak_kw[hour_dt] = max(hourly_peak_kw.get(hour_dt, 0.0), val)
+
+        if export_col and row.get(export_col):
+            try:
+                exp_v = float(row[export_col].strip().replace(",", "."))
+                exp_kwh = (exp_v / 1000.0) * 0.5 if exp_v > 50.0 else exp_v
+                hourly_export[hour_dt] = hourly_export.get(hour_dt, 0.0) + max(0.0, exp_kwh)
+            except ValueError:
+                pass
+
+    if not hourly_import:
+        raise ValueError("Aucune donnée horaire valide extraite du fichier CSV.")
+
+    sorted_hours = sorted(hourly_import.keys())
+    tempo_cal = await tempo_service.get_calendar([dt.date() for dt in sorted_hours], allow_remote=True)
+
+    records: List[HourlyRecord] = []
+    for dt in sorted_hours:
+        vals = hourly_import[dt]
+        # If multiple sub-hourly W samples (e.g. 2 x 30 min), average kW = kWh for that hour
+        kwh = (sum(vals) / len(vals)) if (is_watts or len(vals) > 1 and max(vals) > 0.0) else sum(vals)
+        records.append(
+            HourlyRecord(
+                timestamp=dt,
+                grid_import_kwh=round(max(0.0, kwh), 4),
+                grid_export_kwh=round(hourly_export.get(dt, 0.0), 4),
+                peak_power_kw=round(hourly_peak_kw.get(dt, kwh), 3),
+                tempo_color=tempo_cal.get(dt.date().isoformat(), "BLUE"),
+            )
+        )
+    return records
+
+
+def _parse_flexible_datetime(raw: str) -> Optional[datetime]:
+    cleaned = raw.strip().replace("Z", "+00:00")
+    try:
+        dt = datetime.fromisoformat(cleaned)
+        return dt.replace(tzinfo=None)
+    except ValueError:
+        pass
+    for fmt in ("%d/%m/%Y %H:%M:%S", "%d/%m/%Y %H:%M", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+        try:
+            return datetime.strptime(cleaned, fmt)
+        except ValueError:
+            continue
+    return None

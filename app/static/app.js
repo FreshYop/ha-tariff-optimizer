@@ -1,0 +1,1122 @@
+/* Tariff Optimizer — Interactive Client (Home Assistant Ingress compatible) */
+(function () {
+  "use strict";
+
+  const state = {
+    simulation: null,
+    tariffsList: [],
+    selectedBreakdownTariffId: null,
+    debounceTimer: null,
+  };
+
+  const fmtEur = (n) =>
+    new Intl.NumberFormat("fr-FR", {
+      style: "currency",
+      currency: "EUR",
+      maximumFractionDigits: 0,
+    }).format(n);
+
+  const fmtEurExact = (n) =>
+    new Intl.NumberFormat("fr-FR", {
+      style: "currency",
+      currency: "EUR",
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(n);
+
+  const fmtNum = (n, decimals = 0) =>
+    new Intl.NumberFormat("fr-FR", {
+      minimumFractionDigits: decimals,
+      maximumFractionDigits: decimals,
+    }).format(n);
+
+  const fmtSignedEur = (n) => {
+    const prefix = n > 0 ? "+" : "";
+    return `${prefix}${fmtEurExact(n)}`;
+  };
+
+  const APPLIANCE_COLORS = {
+    heating: "#334155",
+    ev: "#1d4ed8",
+    other: "#64748b",
+    freezer: "#0d7a5f",
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  async function api(path, options = {}) {
+    const resp = await fetch(`./api${path}`, options);
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new Error(data.detail || `Erreur HTTP ${resp.status}`);
+    }
+    return data;
+  }
+
+  /* ------------------ Tab Navigation ------------------ */
+  function switchTab(target) {
+    document.querySelectorAll(".tab-btn").forEach((b) => {
+      const active = b.dataset.tab === target;
+      b.classList.toggle("active", active);
+      b.setAttribute("aria-selected", String(active));
+    });
+    document.querySelectorAll(".tab-panel").forEach((p) => {
+      p.classList.toggle("active", p.id === `panel-${target}`);
+    });
+    if (state.simulation) {
+      if (target === "compare") renderMonthlyChart(state.simulation);
+      if (target === "battery") renderBatteryTab(state.simulation);
+      if (target === "appliances") renderHourlyChart(state.simulation);
+    }
+  }
+
+  function initTabs() {
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+    });
+  }
+
+  /* ------------------ Params Collection ------------------ */
+  function getWhatIfParams() {
+    return {
+      subscribed_kva: parseInt($("sel-kva").value, 10) || 9,
+      current_tariff_id: $("sel-current-tariff").value || "edf_bleu_base",
+      ev_shift_to_hc_pct: parseFloat($("inp-ev-hc").value) || 0,
+      ev_shift_to_solar_pct: parseFloat($("inp-ev-solar").value) || 0,
+      heating_red_curtailment_pct: parseFloat($("inp-heat-red").value) || 0,
+      generic_hp_to_hc_pct: parseFloat($("inp-gen-hc").value) || 0,
+      battery_capacity_kwh: parseFloat($("inp-battery").value) || 0,
+      battery_price_eur: parseFloat($("inp-battery-price").value) || 0,
+      battery_lifespan_years: parseInt($("inp-battery-life").value, 10) || 12,
+      battery_roundtrip_eff: 0.9,
+      battery_max_power_kw: 3.0,
+      battery_grid_arbitrage: Boolean($("inp-battery-arb").checked),
+      solar_mode: $("sel-solar-mode").value || "oa_sell",
+      solar_export_price_eur: parseFloat($("inp-oa-price").value) || 0.1,
+      virtual_battery_monthly_eur: parseFloat($("inp-vb-monthly").value) || 12,
+      virtual_battery_turpe_eur: parseFloat($("inp-vb-turpe").value) || 0.055,
+    };
+  }
+
+  function updateSliderLabels() {
+    $("val-oa-price").textContent = `${fmtNum(parseFloat($("inp-oa-price").value), 3)} €/kWh`;
+    $("val-ev-hc").textContent = `${$("inp-ev-hc").value} %`;
+    $("val-ev-solar").textContent = `${$("inp-ev-solar").value} %`;
+    $("val-heat-red").textContent = `${$("inp-heat-red").value} %`;
+    $("val-gen-hc").textContent = `${$("inp-gen-hc").value} %`;
+    $("val-battery").textContent = `${$("inp-battery").value} kWh`;
+
+    const mode = $("sel-solar-mode").value;
+    $("group-oa-price").classList.toggle("hidden", mode !== "oa_sell");
+    $("group-vb-params").classList.toggle("hidden", mode !== "virtual_battery");
+  }
+
+  function scheduleSimulate() {
+    updateSliderLabels();
+    clearTimeout(state.debounceTimer);
+    $("sim-status").textContent = "Calcul...";
+    state.debounceTimer = setTimeout(runSimulationNow, 110);
+  }
+
+  async function runSimulationNow() {
+    try {
+      const sim = await api("/simulate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(getWhatIfParams()),
+      });
+      state.simulation = sim;
+      renderAll(sim);
+      $("sim-status").textContent = `${sim.dataset.days_count} jours analysés`;
+    } catch (err) {
+      $("sim-status").textContent = "Erreur";
+      console.error(err);
+    }
+  }
+
+  /* ------------------ Renderers ------------------ */
+  function renderAll(sim) {
+    renderHeader(sim);
+    renderKpis(sim);
+    renderTariffsTable(sim);
+    renderMonthlyChart(sim);
+    renderBatteryTab(sim);
+    renderAppliancesTab(sim);
+    renderHourlyChart(sim);
+    renderExpensiveDays(sim);
+    renderKvaTable(sim);
+  }
+
+  function renderHeader(sim) {
+    const d = sim.dataset;
+    $("dataset-subtitle").textContent =
+      `Du ${d.start_date} au ${d.end_date} · ${fmtNum(d.hours_count)} h · Tempo : ${d.tempo_days_blue}B / ${d.tempo_days_white}W / ${d.tempo_days_red}R`;
+    $("source-badge").textContent = d.source;
+    $("source-badge").title = d.source;
+  }
+
+  function renderKpis(sim) {
+    const best = sim.tariffs.find((t) => t.tariff_id === sim.best_tariff_id) || sim.tariffs[0];
+    const current = sim.tariffs.find((t) => t.tariff_id === sim.current_tariff_id) || best;
+
+    $("kpi-best-name").textContent = best.name;
+    $("kpi-best-total").textContent = `${fmtEurExact(best.net_total_eur)} net (${fmtNum(best.avg_kwh_price_eur, 3)} €/kWh)`;
+
+    const savEl = $("kpi-savings");
+    if (sim.annual_savings_eur > 0.5) {
+      savEl.textContent = `${fmtEurExact(sim.annual_savings_eur)} / an`;
+      savEl.className = "kpi-value mono text-emerald";
+    } else {
+      savEl.textContent = "0,00 € (déjà optimal)";
+      savEl.className = "kpi-value mono";
+    }
+    $("kpi-current-ref").textContent = `Actuel (${current.name}) : ${fmtEurExact(current.net_total_eur)}`;
+
+    const be = sim.breakeven;
+    $("kpi-hc-share").textContent = `${fmtNum(be.current_hc_share_pct, 1)} % HC`;
+    $("kpi-hc-target").textContent = `seuil ${fmtNum(be.hphc_breakeven_pct, 1)} %`;
+    $("kpi-hc-verdict").textContent = be.is_hphc_profitable
+      ? "HP/HC bat déjà le tarif Base sur votre profil."
+      : `Il manque ${fmtNum(be.hphc_breakeven_pct - be.current_hc_share_pct, 1)} pts d'HC pour battre Base.`;
+
+    $("kpi-import-kwh").textContent = `${fmtNum(sim.dataset.total_import_kwh)} kWh`;
+    $("kpi-export-kwh").textContent =
+      `Injection solaire : ${fmtNum(sim.dataset.total_export_kwh)} kWh · VE : ${fmtNum(sim.dataset.total_ev_kwh)} kWh`;
+
+    const bat = sim.battery_analysis;
+    const miniRoi = $("battery-mini-roi");
+    if (bat) {
+      miniRoi.classList.remove("hidden");
+      const pbTxt = bat.payback_years !== null ? `${fmtNum(bat.payback_years, 1)} ans` : "Non amorti";
+      $("battery-roi-summary").innerHTML =
+        `<strong>${bat.annual_net_savings_eur >= 0 ? "+" : ""}${fmtEur(bat.annual_net_savings_eur)}/an</strong> · ROI <strong>${pbTxt}</strong>`;
+      $("battery-feedback").textContent =
+        `${fmtNum(bat.total_discharged_kwh)} kWh restitués/an · ${fmtNum(bat.equivalent_full_cycles_per_year, 0)} cycles/an.`;
+    } else {
+      miniRoi.classList.add("hidden");
+      $("battery-feedback").textContent = "Rendement A/R 90 %, puissance max 3 kW.";
+    }
+  }
+
+  function renderTariffsTable(sim) {
+    const tbody = $("tariffs-tbody");
+    tbody.innerHTML = "";
+
+    sim.tariffs.forEach((t) => {
+      const isBest = t.tariff_id === sim.best_tariff_id;
+      const isCurrent = t.tariff_id === sim.current_tariff_id;
+
+      const tr = document.createElement("tr");
+      if (isBest) tr.classList.add("row-best");
+      if (isCurrent) tr.classList.add("row-current");
+
+      const badges = [];
+      if (isBest) badges.push(`<span class="badge badge-best">Optimal</span>`);
+      if (isCurrent) badges.push(`<span class="badge badge-current">Actuel</span>`);
+
+      const solarCell =
+        sim.params.solar_mode === "virtual_battery"
+          ? `+${fmtEurExact(t.virtual_battery_cost_eur)} BV`
+          : t.solar_revenue_eur > 0
+          ? `−${fmtEurExact(t.solar_revenue_eur)}`
+          : "0,00 €";
+
+      const deltaClass =
+        t.delta_vs_current_eur < -0.5
+          ? "text-emerald"
+          : t.delta_vs_current_eur > 0.5
+          ? "text-crimson"
+          : "text-muted";
+
+      tr.innerHTML = `
+        <td>
+          <div class="offer-cell">
+            <div class="offer-name-row">
+              <span class="offer-title">${escapeHtml(t.name)}</span>
+              ${badges.join("")}
+            </div>
+            <span class="offer-sub">${escapeHtml(t.description)}</span>
+          </div>
+        </td>
+        <td class="num">${fmtEurExact(t.subscription_eur)}</td>
+        <td class="num">${fmtEurExact(t.energy_cost_eur)}</td>
+        <td class="num ${t.solar_revenue_eur > 0 ? "text-amber" : "text-muted"}">${solarCell}</td>
+        <td class="num"><strong>${fmtEurExact(t.net_total_eur)}</strong></td>
+        <td class="num ${deltaClass}"><strong>${isCurrent ? "Réf." : fmtSignedEur(t.delta_vs_current_eur)}</strong></td>
+        <td class="num text-muted">${fmtNum(t.avg_kwh_price_eur, 4)} €</td>
+      `;
+      tbody.appendChild(tr);
+    });
+  }
+
+  /* ------------------ SVG Charts (Offline-Ready, Crisp) ------------------ */
+  function renderMonthlyChart(sim) {
+    const container = $("chart-monthly");
+    const legendEl = $("monthly-legend");
+    const months = sim.months;
+    if (!months.length) return;
+
+    const current = sim.tariffs.find((t) => t.tariff_id === sim.current_tariff_id) || sim.tariffs[0];
+    const best = sim.tariffs.find((t) => t.tariff_id === sim.best_tariff_id) || sim.tariffs[0];
+    const tempo = sim.tariffs.find((t) => t.type === "tempo");
+
+    const series = [
+      { key: current.tariff_id, label: `Actuel (${shortName(current.name)})`, color: "#475569", data: current.monthly_totals },
+    ];
+    if (best.tariff_id !== current.tariff_id) {
+      series.push({ key: best.tariff_id, label: `Optimal (${shortName(best.name)})`, color: "#0d7a5f", data: best.monthly_totals });
+    }
+    if (tempo && tempo.tariff_id !== current.tariff_id && tempo.tariff_id !== best.tariff_id) {
+      series.push({ key: tempo.tariff_id, label: "EDF Tempo", color: "#1d4ed8", data: tempo.monthly_totals });
+    }
+
+    legendEl.innerHTML = series
+      .map((s) => `<span class="legend-item"><span class="legend-swatch" style="background:${s.color}"></span>${escapeHtml(s.label)}</span>`)
+      .join("");
+
+    const W = 820;
+    const H = 270;
+    const pad = { top: 18, right: 16, bottom: 34, left: 54 };
+    const plotW = W - pad.left - pad.right;
+    const plotH = H - pad.top - pad.bottom;
+
+    let minVal = 0;
+    let maxVal = 10;
+    series.forEach((s) => {
+      months.forEach((m) => {
+        const v = s.data[m] ?? 0;
+        if (v < minVal) minVal = v;
+        if (v > maxVal) maxVal = v;
+      });
+    });
+    maxVal = Math.ceil(maxVal / 25) * 25 || 50;
+    minVal = Math.floor(minVal / 25) * 25;
+    const range = maxVal - minVal || 1;
+    const yScale = (v) => pad.top + plotH - ((v - minVal) / range) * plotH;
+    const zeroY = yScale(0);
+
+    const groupW = plotW / months.length;
+    const barGap = 3;
+    const barW = Math.min(18, (groupW - 14 - barGap * (series.length - 1)) / series.length);
+
+    let gridLines = "";
+    const steps = 4;
+    for (let i = 0; i <= steps; i++) {
+      const val = minVal + (range * i) / steps;
+      const y = yScale(val);
+      gridLines += `
+        <line x1="${pad.left}" y1="${y}" x2="${W - pad.right}" y2="${y}" stroke="${Math.abs(val) < 0.01 ? "#cbd5e1" : "#ecece5"}" stroke-width="1"/>
+        <text x="${pad.left - 8}" y="${y + 4}" text-anchor="end" fill="#788291" font-size="11" font-family="JetBrains Mono, monospace">${Math.round(val)} €</text>
+      `;
+    }
+
+    let bars = "";
+    let xLabels = "";
+    months.forEach((m, mIdx) => {
+      const groupStart = pad.left + mIdx * groupW + (groupW - (series.length * barW + (series.length - 1) * barGap)) / 2;
+      series.forEach((s, sIdx) => {
+        const v = s.data[m] ?? 0;
+        const x = groupStart + sIdx * (barW + barGap);
+        const y = v >= 0 ? yScale(v) : zeroY;
+        const h = Math.max(1, Math.abs(yScale(v) - zeroY));
+        bars += `<rect class="chart-bar" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="2.5" fill="${s.color}" opacity="0.92" data-tip="${escapeAttr(`${formatMonth(m)} · ${s.label} : ${fmtEurExact(v)}`)}"/>`;
+      });
+      const cx = pad.left + mIdx * groupW + groupW / 2;
+      xLabels += `<text x="${cx.toFixed(1)}" y="${H - 10}" text-anchor="middle" fill="#64748b" font-size="11">${formatMonthShort(m)}</text>`;
+    });
+
+    container.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Comparaison mensuelle des coûts">${gridLines}${bars}${xLabels}</svg>`;
+    bindTooltips(container);
+  }
+
+  function renderHourlyChart(sim) {
+    const container = $("chart-hourly");
+    const legendEl = $("hourly-legend");
+    const pts = sim.hourly_profile;
+    if (!pts.length) return;
+
+    const layers = [
+      { key: "freezer_kwh", label: "Congélateur", color: "#0d7a5f" },
+      { key: "other_kwh", label: "Talon & Autres", color: "#94a3b8" },
+      { key: "heating_kwh", label: "Chauffage", color: "#334155" },
+      { key: "ev_kwh", label: "VE", color: "#1d4ed8" },
+    ];
+
+    legendEl.innerHTML =
+      layers.map((l) => `<span class="legend-item"><span class="legend-swatch" style="background:${l.color}"></span>${l.label}</span>`).join("") +
+      `<span class="legend-item"><span class="legend-swatch" style="background:#d97706"></span>Injection solaire</span>`;
+
+    const W = 920;
+    const H = 285;
+    const pad = { top: 18, right: 20, bottom: 34, left: 52 };
+    const plotW = W - pad.left - pad.right;
+    const plotH = H - pad.top - pad.bottom;
+
+    let maxPos = 0.5;
+    let maxNeg = 0.2;
+    pts.forEach((p) => {
+      const sum = p.freezer_kwh + p.other_kwh + p.heating_kwh + p.ev_kwh;
+      if (sum > maxPos) maxPos = sum;
+      if (p.grid_export_kwh > maxNeg) maxNeg = p.grid_export_kwh;
+    });
+    maxPos = Math.ceil(maxPos * 2) / 2;
+    maxNeg = Math.ceil(maxNeg * 2) / 2;
+    const totalRange = maxPos + maxNeg;
+    const yScale = (v) => pad.top + ((maxPos - v) / totalRange) * plotH;
+    const zeroY = yScale(0);
+
+    const stepW = plotW / 24;
+    const barW = Math.max(8, stepW * 0.62);
+
+    let grid = "";
+    const ticks = [maxPos, maxPos / 2, 0, -maxNeg];
+    ticks.forEach((tv) => {
+      const y = yScale(tv);
+      grid += `
+        <line x1="${pad.left}" y1="${y}" x2="${W - pad.right}" y2="${y}" stroke="${tv === 0 ? "#94a3b8" : "#ecece5"}" stroke-width="${tv === 0 ? 1.2 : 1}"/>
+        <text x="${pad.left - 8}" y="${y + 4}" text-anchor="end" fill="#788291" font-size="11" font-family="JetBrains Mono, monospace">${fmtNum(Math.abs(tv), 1)} kWh</text>
+      `;
+    });
+
+    let shapes = "";
+    let labels = "";
+    pts.forEach((p, idx) => {
+      const x = pad.left + idx * stepW + (stepW - barW) / 2;
+      let acc = 0;
+      const tipParts = [
+        `<strong>${String(p.hour).padStart(2, "0")}h00</strong>`,
+        `Soutirage moy. : ${fmtNum(p.grid_import_kwh, 2)} kWh`,
+        `Chauffage : ${fmtNum(p.heating_kwh, 2)} kWh · VE : ${fmtNum(p.ev_kwh, 2)} kWh`,
+        `Injection solaire : ${fmtNum(p.grid_export_kwh, 2)} kWh`,
+      ];
+      const tip = tipParts.join("<br/>");
+
+      layers.forEach((l) => {
+        const val = p[l.key] || 0;
+        if (val > 0.001) {
+          const yTop = yScale(acc + val);
+          const yBot = yScale(acc);
+          shapes += `<rect x="${x.toFixed(1)}" y="${yTop.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1, yBot - yTop).toFixed(1)}" fill="${l.color}" opacity="0.9" data-tip="${escapeAttr(tip)}"/>`;
+          acc += val;
+        }
+      });
+
+      if (p.grid_export_kwh > 0.005) {
+        const yBot = yScale(-p.grid_export_kwh);
+        shapes += `<rect x="${x.toFixed(1)}" y="${zeroY.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1, yBot - zeroY).toFixed(1)}" rx="2" fill="#d97706" opacity="0.88" data-tip="${escapeAttr(tip)}"/>`;
+      }
+
+      if (idx % 2 === 0) {
+        labels += `<text x="${(x + barW / 2).toFixed(1)}" y="${H - 10}" text-anchor="middle" fill="#64748b" font-size="11">${String(p.hour).padStart(2, "0")}h</text>`;
+      }
+    });
+
+    container.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Profil horaire moyen 24h">${grid}${shapes}${labels}</svg>`;
+    bindTooltips(container);
+  }
+
+  /* ------------------ Tab 2: Appliances & Solar ------------------ */
+  function renderAppliancesTab(sim) {
+    const sel = $("sel-breakdown-tariff");
+    const prev = state.selectedBreakdownTariffId || sim.best_tariff_id;
+    sel.innerHTML = sim.tariffs
+      .map((t) => `<option value="${escapeAttr(t.tariff_id)}">${escapeHtml(t.name)}</option>`)
+      .join("");
+    sel.value = sim.tariffs.some((t) => t.tariff_id === prev) ? prev : sim.best_tariff_id;
+    state.selectedBreakdownTariffId = sel.value;
+
+    const chosen = sim.tariffs.find((t) => t.tariff_id === sel.value) || sim.tariffs[0];
+    const barsEl = $("appliance-bars");
+    barsEl.innerHTML = chosen.appliance_breakdown
+      .map((a) => {
+        const color = APPLIANCE_COLORS[a.key] || "#334155";
+        return `
+          <div class="appliance-row">
+            <div class="appliance-row-head">
+              <span class="appliance-name">${escapeHtml(a.label)}</span>
+              <span class="appliance-nums mono">
+                <strong>${fmtEurExact(a.cost_eur)}</strong> (${fmtNum(a.share_cost_pct, 1)} %) · ${fmtNum(a.kwh, 0)} kWh
+              </span>
+            </div>
+            <div class="bar-track">
+              <div class="bar-fill" style="width:${Math.min(100, a.share_cost_pct)}%; background:${color};"></div>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    const s = sim.solar_summary;
+    const metrics = [
+      { label: "Surplus solaire injecté (brut)", val: `${fmtNum(s.total_export_kwh)} kWh` },
+      { label: "Surplus capté par VE (What-If)", val: `${fmtNum(s.ev_solar_charged_kwh)} kWh` },
+      { label: "Autoconso gagnée (Batterie phys.)", val: `${fmtNum(s.battery_self_consumed_kwh)} kWh` },
+      { label: "Surplus restant vendu / injecté", val: `${fmtNum(s.export_remaining_kwh)} kWh` },
+      { label: "Revenu revente OA Solaire", val: fmtEurExact(s.solar_revenue_eur) },
+      { label: "Batterie virtuelle (stocké / restitué)", val: `${fmtNum(s.virtual_battery_stored_kwh)} / ${fmtNum(s.virtual_battery_drawn_kwh)} kWh` },
+    ];
+    $("solar-metrics-grid").innerHTML = metrics
+      .map(
+        (m) => `
+          <div class="mini-metric">
+            <span class="mini-metric-label">${m.label}</span>
+            <strong class="mini-metric-val mono">${m.val}</strong>
+          </div>
+        `
+      )
+      .join("");
+  }
+
+  function renderExpensiveDays(sim) {
+    const tbody = $("expensive-days-tbody");
+    tbody.innerHTML = sim.top_expensive_days
+      .map((d) => {
+        const cls = d.tempo_color === "RED" ? "badge-red" : d.tempo_color === "WHITE" ? "badge-white" : "badge-blue";
+        const lbl = d.tempo_color === "RED" ? "Rouge" : d.tempo_color === "WHITE" ? "Blanc" : "Bleu";
+        return `
+          <tr>
+            <td class="mono">${d.date}</td>
+            <td><span class="badge ${cls}">${lbl}</span></td>
+            <td class="num">${fmtNum(d.total_kwh, 1)} kWh</td>
+            <td class="num">${fmtNum(d.heating_kwh, 1)} kWh</td>
+            <td class="num">${fmtNum(d.ev_kwh, 1)} kWh</td>
+            <td class="num text-amber">${fmtNum(d.export_kwh, 1)} kWh</td>
+            <td class="num"><strong>${fmtEurExact(d.cost_current_eur)}</strong></td>
+            <td class="num text-emerald">${fmtEurExact(d.cost_best_eur)}</td>
+            <td class="num">${fmtEurExact(d.cost_tempo_eur)}</td>
+          </tr>
+        `;
+      })
+      .join("");
+  }
+
+  /* ------------------ Tab 3: kVA Table ------------------ */
+  function renderKvaTable(sim) {
+    const tbody = $("kva-tbody");
+    const curKva = sim.params.subscribed_kva;
+    tbody.innerHTML = sim.kva_analysis
+      .map((k) => {
+        const isCur = k.kva === curKva;
+        const deltaCls =
+          k.delta_subscription_vs_current_eur < -0.5
+            ? "text-emerald"
+            : k.delta_subscription_vs_current_eur > 0.5
+            ? "text-crimson"
+            : "text-muted";
+        return `
+          <tr class="${isCur ? "row-current" : ""}">
+            <td><strong>${k.kva} kVA</strong> ${isCur ? '<span class="badge badge-current">Actuel</span>' : ""}</td>
+            <td class="num">${fmtEurExact(k.annual_subscription_eur)}</td>
+            <td class="num ${deltaCls}">${isCur ? "Réf." : fmtSignedEur(k.delta_subscription_vs_current_eur)}</td>
+            <td class="num ${k.hours_exceeded > 40 ? "text-crimson" : ""}">${k.hours_exceeded} h</td>
+            <td class="num">${k.days_exceeded} j</td>
+            <td class="num">${k.max_excess_kw > 0 ? `+${fmtNum(k.max_excess_kw, 2)} kW` : "—"}</td>
+            <td class="num">${k.hours_exceeded > 0 ? `${fmtNum(k.sheddable_with_ev_or_heating_pct, 0)} %` : "100 %"}</td>
+            <td>${escapeHtml(k.recommendation)}</td>
+          </tr>
+        `;
+      })
+      .join("");
+  }
+
+  /* ------------------ Tab 2: Battery & Amortization ------------------ */
+  function renderBatteryTab(sim) {
+    const bat = sim.battery_analysis;
+    const emptyEl = $("battery-empty-state");
+    const activeEl = $("battery-active-content");
+
+    if (!bat) {
+      emptyEl.classList.remove("hidden");
+      activeEl.classList.add("hidden");
+      return;
+    }
+
+    emptyEl.classList.add("hidden");
+    activeEl.classList.remove("hidden");
+
+    const modeTxt = bat.grid_arbitrage_enabled
+      ? "Solaire + Arbitrage réseau HC → HP/Rouge"
+      : "Autoconsommation solaire pure";
+    $("bat-hdr-title").textContent =
+      `Batterie ${fmtNum(bat.capacity_kwh, 0)} kWh · ${fmtEur(bat.purchase_price_eur)} (${bat.lifespan_years} ans) — Référence : ${bat.reference_tariff_name}`;
+    $("bat-hdr-sub").textContent =
+      `${modeTxt} · Charge solaire ${fmtNum(bat.total_charged_solar_kwh)} kWh · Charge réseau ${fmtNum(bat.total_charged_grid_kwh)} kWh · Restitué ${fmtNum(bat.total_discharged_kwh)} kWh`;
+
+    const pbEl = $("bat-kpi-payback");
+    if (bat.payback_years !== null) {
+      pbEl.textContent = `${fmtNum(bat.payback_years, 1)} ans`;
+      pbEl.className = `kpi-value mono ${bat.payback_years <= bat.lifespan_years ? "text-emerald" : "text-crimson"}`;
+    } else {
+      pbEl.textContent = "Non rentable";
+      pbEl.className = "kpi-value mono text-crimson";
+    }
+    $("bat-kpi-amort").textContent =
+      `Amortissement linéaire : ${fmtEurExact(bat.amortized_annual_cost_eur)} / an sur ${bat.lifespan_years} ans`;
+
+    const savEl = $("bat-kpi-savings");
+    savEl.textContent = `${bat.annual_net_savings_eur >= 0 ? "+" : ""}${fmtEurExact(bat.annual_net_savings_eur)} / an`;
+    savEl.className = `kpi-value mono ${bat.annual_net_savings_eur > 0 ? "text-emerald" : "text-crimson"}`;
+    $("bat-kpi-savings-detail").textContent =
+      `Éco. réseau ${fmtEur(bat.annual_gross_import_savings_eur)} − Manque OA ${fmtEur(bat.annual_lost_export_revenue_eur)}`;
+
+    $("bat-kpi-lcos").textContent =
+      bat.lcos_eur_per_kwh !== null ? `${fmtNum(bat.lcos_eur_per_kwh, 3)} €/kWh` : "—";
+    const profCls = bat.net_profit_over_lifespan_eur >= 0 ? "text-emerald" : "text-crimson";
+    $("bat-kpi-profit").innerHTML =
+      `Bilan sur ${bat.lifespan_years} ans : <strong class="${profCls}">${fmtSignedEur(bat.net_profit_over_lifespan_eur)}</strong>`;
+
+    $("bat-kpi-cycles").textContent = `${fmtNum(bat.equivalent_full_cycles_per_year, 0)} cycles/an`;
+    $("bat-kpi-days").textContent =
+      `${bat.days_used} j actifs · ${bat.days_full_charge} j pleins (≥90%) · ${fmtNum(bat.projected_lifetime_cycles, 0)} cycles sur ${bat.lifespan_years} ans`;
+
+    renderBatteryHourlyChart(bat);
+    renderBatteryMonthlyChart(bat);
+    renderBatteryDailyChart(bat);
+
+    $("bat-roi-tbody").innerHTML = bat.roi_by_tariff
+      .map((r) => {
+        const isRef = r.tariff_id === bat.reference_tariff_id;
+        const pbStr = r.payback_years !== null ? `${fmtNum(r.payback_years, 1)} ans` : "—";
+        const pbCls =
+          r.payback_years !== null && r.payback_years <= bat.lifespan_years
+            ? "text-emerald"
+            : "text-crimson";
+        const profClsRow = r.net_profit_over_lifespan_eur >= 0 ? "text-emerald" : "text-crimson";
+        return `
+          <tr class="${isRef ? "row-best" : ""}">
+            <td>
+              <strong>${escapeHtml(r.tariff_name)}</strong>
+              ${isRef ? ' <span class="badge badge-best">Réf.</span>' : ""}
+            </td>
+            <td class="num">${fmtEurExact(r.cost_without_battery_eur)}</td>
+            <td class="num">${fmtEurExact(r.cost_with_battery_eur)}</td>
+            <td class="num text-emerald">+${fmtEurExact(r.gross_import_savings_eur)}</td>
+            <td class="num text-amber">−${fmtEurExact(r.lost_export_revenue_eur)}</td>
+            <td class="num ${r.annual_net_savings_eur > 0 ? "text-emerald" : "text-crimson"}"><strong>${fmtSignedEur(r.annual_net_savings_eur)}</strong></td>
+            <td class="num">${fmtNum(r.equivalent_cycles_per_year, 0)}</td>
+            <td class="num ${pbCls}"><strong>${pbStr}</strong></td>
+            <td class="num ${profClsRow}"><strong>${fmtSignedEur(r.net_profit_over_lifespan_eur)}</strong></td>
+          </tr>
+        `;
+      })
+      .join("");
+  }
+
+  function renderBatteryHourlyChart(bat) {
+    const container = $("chart-bat-hourly");
+    const pts = bat.hourly_profile;
+    if (!pts.length) return;
+
+    $("bat-hourly-legend").innerHTML = `
+      <span class="legend-item"><span class="legend-swatch" style="background:#d97706"></span>Charge solaire</span>
+      ${bat.grid_arbitrage_enabled ? '<span class="legend-item"><span class="legend-swatch" style="background:#1d4ed8"></span>Charge HC</span>' : ""}
+      <span class="legend-item"><span class="legend-swatch" style="background:#0d7a5f"></span>Décharge</span>
+      <span class="legend-item"><span class="legend-swatch" style="background:#141920"></span>SOC moyen (%)</span>
+    `;
+
+    const W = 520;
+    const H = 250;
+    const pad = { top: 18, right: 44, bottom: 32, left: 46 };
+    const plotW = W - pad.left - pad.right;
+    const plotH = H - pad.top - pad.bottom;
+
+    let maxFlow = 0.5;
+    pts.forEach((p) => {
+      maxFlow = Math.max(maxFlow, p.avg_charge_solar_kwh + p.avg_charge_grid_kwh, p.avg_discharge_kwh);
+    });
+    maxFlow = Math.ceil(maxFlow * 2) / 2;
+
+    const yFlow = (v) => pad.top + ((maxFlow - v) / (2 * maxFlow)) * plotH;
+    const ySoc = (pct) => pad.top + plotH - (pct / 100) * plotH;
+    const zeroY = yFlow(0);
+    const stepW = plotW / 24;
+    const barW = Math.max(6, stepW * 0.58);
+
+    let grid = "";
+    [0, 50, 100].forEach((pct) => {
+      const y = ySoc(pct);
+      grid += `
+        <line x1="${pad.left}" y1="${y}" x2="${W - pad.right}" y2="${y}" stroke="${pct === 50 ? "#cbd5e1" : "#ecece5"}" stroke-width="1"/>
+        <text x="${W - pad.right + 6}" y="${y + 4}" text-anchor="start" fill="#4c5563" font-size="10.5" font-family="JetBrains Mono, monospace">${pct}%</text>
+      `;
+    });
+    [maxFlow, 0, -maxFlow].forEach((v) => {
+      const y = yFlow(v);
+      grid += `<text x="${pad.left - 6}" y="${y + 4}" text-anchor="end" fill="#788291" font-size="10.5" font-family="JetBrains Mono, monospace">${v > 0 ? "+" : ""}${fmtNum(v, 1)}</text>`;
+    });
+
+    let bars = "";
+    let labels = "";
+    const socPoints = [];
+
+    pts.forEach((p, idx) => {
+      const cx = pad.left + idx * stepW + stepW / 2;
+      const x = cx - barW / 2;
+      const tip = [
+        `<strong>${String(p.hour).padStart(2, "0")}h00</strong>`,
+        `SOC moyen : <strong>${fmtNum(p.avg_soc_pct, 1)} %</strong>`,
+        `Charge solaire : +${fmtNum(p.avg_charge_solar_kwh, 2)} kWh`,
+        p.avg_charge_grid_kwh > 0 ? `Charge réseau HC : +${fmtNum(p.avg_charge_grid_kwh, 2)} kWh` : "",
+        `Décharge : −${fmtNum(p.avg_discharge_kwh, 2)} kWh`,
+      ]
+        .filter(Boolean)
+        .join("<br/>");
+
+      let chAcc = 0;
+      if (p.avg_charge_solar_kwh > 0.005) {
+        const yT = yFlow(p.avg_charge_solar_kwh);
+        bars += `<rect x="${x.toFixed(1)}" y="${yT.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1, zeroY - yT).toFixed(1)}" rx="1.5" fill="#d97706" opacity="0.82" data-tip="${escapeAttr(tip)}"/>`;
+        chAcc += p.avg_charge_solar_kwh;
+      }
+      if (p.avg_charge_grid_kwh > 0.005) {
+        const yT = yFlow(chAcc + p.avg_charge_grid_kwh);
+        const yB = yFlow(chAcc);
+        bars += `<rect x="${x.toFixed(1)}" y="${yT.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1, yB - yT).toFixed(1)}" rx="1.5" fill="#1d4ed8" opacity="0.82" data-tip="${escapeAttr(tip)}"/>`;
+      }
+      if (p.avg_discharge_kwh > 0.005) {
+        const yB = yFlow(-p.avg_discharge_kwh);
+        bars += `<rect x="${x.toFixed(1)}" y="${zeroY.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1, yB - zeroY).toFixed(1)}" rx="1.5" fill="#0d7a5f" opacity="0.82" data-tip="${escapeAttr(tip)}"/>`;
+      }
+
+      socPoints.push(`${cx.toFixed(1)},${ySoc(p.avg_soc_pct).toFixed(1)}`);
+      if (idx % 3 === 0) {
+        labels += `<text x="${cx.toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="#64748b" font-size="10.5">${String(p.hour).padStart(2, "0")}h</text>`;
+      }
+    });
+
+    const socLine = `<polyline fill="none" stroke="#141920" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" points="${socPoints.join(" ")}"/>`;
+    const socDots = pts
+      .map((p, idx) => {
+        const cx = pad.left + idx * stepW + stepW / 2;
+        const cy = ySoc(p.avg_soc_pct);
+        const tip = `<strong>${String(p.hour).padStart(2, "0")}h00</strong><br/>SOC moyen : ${fmtNum(p.avg_soc_pct, 1)} %`;
+        return `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="3" fill="#141920" data-tip="${escapeAttr(tip)}"/>`;
+      })
+      .join("");
+
+    container.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Cycle quotidien moyen de la batterie">${grid}${bars}${socLine}${socDots}${labels}</svg>`;
+    bindTooltips(container);
+  }
+
+  function renderBatteryMonthlyChart(bat) {
+    const container = $("chart-bat-monthly");
+    const pts = bat.monthly_usage;
+    if (!pts.length) return;
+
+    $("bat-monthly-legend").innerHTML = `
+      <span class="legend-item"><span class="legend-swatch" style="background:#0d7a5f"></span>kWh restitués</span>
+      <span class="legend-item"><span class="legend-swatch" style="background:#d97706"></span>Gain net (€)</span>
+    `;
+
+    const W = 520;
+    const H = 250;
+    const pad = { top: 18, right: 44, bottom: 32, left: 48 };
+    const plotW = W - pad.left - pad.right;
+    const plotH = H - pad.top - pad.bottom;
+
+    const maxKwh = Math.max(50, Math.ceil(Math.max(...pts.map((p) => p.discharged_kwh)) / 50) * 50);
+    const maxEur = Math.max(10, Math.ceil(Math.max(...pts.map((p) => Math.max(0, p.net_savings_eur))) / 10) * 10);
+
+    const yKwh = (v) => pad.top + plotH - (v / maxKwh) * plotH;
+    const yEur = (v) => pad.top + plotH - (Math.max(0, v) / maxEur) * plotH;
+    const stepW = plotW / pts.length;
+    const barW = Math.min(22, stepW * 0.56);
+
+    let grid = "";
+    for (let i = 0; i <= 4; i++) {
+      const kv = (maxKwh * i) / 4;
+      const ev = (maxEur * i) / 4;
+      const y = yKwh(kv);
+      grid += `
+        <line x1="${pad.left}" y1="${y}" x2="${W - pad.right}" y2="${y}" stroke="#ecece5" stroke-width="1"/>
+        <text x="${pad.left - 6}" y="${y + 4}" text-anchor="end" fill="#788291" font-size="10.5" font-family="JetBrains Mono, monospace">${Math.round(kv)}</text>
+        <text x="${W - pad.right + 6}" y="${y + 4}" text-anchor="start" fill="#c97308" font-size="10.5" font-family="JetBrains Mono, monospace">${Math.round(ev)}€</text>
+      `;
+    }
+
+    let bars = "";
+    let labels = "";
+    const eurPts = [];
+    pts.forEach((p, idx) => {
+      const cx = pad.left + idx * stepW + stepW / 2;
+      const x = cx - barW / 2;
+      const y = yKwh(p.discharged_kwh);
+      const h = Math.max(1, pad.top + plotH - y);
+      const tip = [
+        `<strong>${formatMonth(p.month)}</strong>`,
+        `Restitué : <strong>${fmtNum(p.discharged_kwh, 0)} kWh</strong> (${fmtNum(p.cycles, 1)} cycles)`,
+        `SOC max moyen : ${fmtNum(p.avg_max_soc_pct, 0)} %`,
+        `Gain net mensuel : <strong>${fmtSignedEur(p.net_savings_eur)}</strong>`,
+      ].join("<br/>");
+      bars += `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="2.5" fill="#0d7a5f" opacity="0.86" data-tip="${escapeAttr(tip)}"/>`;
+      eurPts.push(`${cx.toFixed(1)},${yEur(p.net_savings_eur).toFixed(1)}`);
+      labels += `<text x="${cx.toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="#64748b" font-size="10.5">${formatMonthShort(p.month)}</text>`;
+    });
+
+    const eurLine = `<polyline fill="none" stroke="#d97706" stroke-width="2.2" stroke-linejoin="round" points="${eurPts.join(" ")}"/>`;
+    const eurDots = pts
+      .map((p, idx) => {
+        const cx = pad.left + idx * stepW + stepW / 2;
+        const cy = yEur(p.net_savings_eur);
+        return `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="3.2" fill="#d97706" data-tip="${escapeAttr(`${formatMonth(p.month)} · Gain net : ${fmtSignedEur(p.net_savings_eur)}`)}"/>`;
+      })
+      .join("");
+
+    container.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Utilisation mensuelle de la batterie">${grid}${bars}${eurLine}${eurDots}${labels}</svg>`;
+    bindTooltips(container);
+  }
+
+  function renderBatteryDailyChart(bat) {
+    const container = $("chart-bat-daily");
+    const days = bat.daily_usage;
+    if (!days.length) return;
+
+    const W = 980;
+    const H = 200;
+    const pad = { top: 14, right: 16, bottom: 28, left: 46 };
+    const plotW = W - pad.left - pad.right;
+    const plotH = H - pad.top - pad.bottom;
+
+    const maxCycles = Math.max(1.0, Math.ceil(Math.max(...days.map((d) => d.cycles)) * 4) / 4);
+    const yS = (c) => pad.top + plotH - (c / maxCycles) * plotH;
+    const barW = Math.max(1.2, plotW / days.length);
+
+    let grid = "";
+    [0, 0.5, 1.0].forEach((c) => {
+      if (c <= maxCycles) {
+        const y = yS(c);
+        grid += `
+          <line x1="${pad.left}" y1="${y}" x2="${W - pad.right}" y2="${y}" stroke="${c === 1.0 ? "#cbd5e1" : "#ecece5"}" stroke-width="1" stroke-dasharray="${c === 1.0 ? "3 3" : ""}"/>
+          <text x="${pad.left - 6}" y="${y + 4}" text-anchor="end" fill="#788291" font-size="10.5" font-family="JetBrains Mono, monospace">${Math.round(c * 100)}%</text>
+        `;
+      }
+    });
+
+    let bars = "";
+    let labels = "";
+    let lastMonth = "";
+    days.forEach((d, idx) => {
+      const x = pad.left + idx * barW;
+      const y = yS(d.cycles);
+      const h = Math.max(1, pad.top + plotH - y);
+      const col =
+        d.tempo_color === "RED"
+          ? "#c42424"
+          : d.soc_max_pct >= 90
+          ? "#d97706"
+          : "#0d7a5f";
+      const tip = [
+        `<strong>${d.date}</strong> (${d.tempo_color})`,
+        `SOC : ${fmtNum(d.soc_min_pct, 0)} % → <strong>${fmtNum(d.soc_max_pct, 0)} %</strong>`,
+        `Chargé : ${fmtNum(d.charged_solar_kwh + d.charged_grid_kwh, 2)} kWh (solaire ${fmtNum(d.charged_solar_kwh, 1)} / réseau ${fmtNum(d.charged_grid_kwh, 1)})`,
+        `Restitué : <strong>${fmtNum(d.discharged_kwh, 2)} kWh</strong> (${fmtNum(d.cycles * 100, 0)} % cycle)`,
+      ].join("<br/>");
+      bars += `<rect x="${x.toFixed(2)}" y="${y.toFixed(1)}" width="${Math.max(1, barW - 0.35).toFixed(2)}" height="${h.toFixed(1)}" fill="${col}" opacity="0.88" data-tip="${escapeAttr(tip)}"/>`;
+
+      const m = d.date.slice(0, 7);
+      if (m !== lastMonth) {
+        lastMonth = m;
+        labels += `<text x="${(x + 4).toFixed(1)}" y="${H - 8}" text-anchor="start" fill="#64748b" font-size="10.5">${formatMonthShort(m)}</text>`;
+      }
+    });
+
+    container.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Utilisation quotidienne de la batterie sur 365 jours">${grid}${bars}${labels}</svg>`;
+    bindTooltips(container);
+  }
+
+  /* ------------------ Tooltips ------------------ */
+  function bindTooltips(container) {
+    const tipEl = $("chart-tooltip");
+    container.querySelectorAll("[data-tip]").forEach((el) => {
+      el.addEventListener("mouseenter", (e) => {
+        tipEl.innerHTML = el.dataset.tip;
+        tipEl.classList.remove("hidden");
+        positionTooltip(e, tipEl);
+      });
+      el.addEventListener("mousemove", (e) => positionTooltip(e, tipEl));
+      el.addEventListener("mouseleave", () => tipEl.classList.add("hidden"));
+    });
+  }
+
+  function positionTooltip(e, tipEl) {
+    const offset = 14;
+    let x = e.clientX + offset;
+    let y = e.clientY + offset;
+    if (x + 250 > window.innerWidth) x = e.clientX - 240;
+    if (y + 90 > window.innerHeight) y = e.clientY - 80;
+    tipEl.style.left = `${x}px`;
+    tipEl.style.top = `${y}px`;
+  }
+
+  /* ------------------ Settings & YAML ------------------ */
+  async function loadTariffsAndPopulateSelectors() {
+    const data = await api("/tariffs");
+    state.tariffsList = data.tariffs;
+    $("yaml-editor").value = data.yaml_text;
+
+    const selCur = $("sel-current-tariff");
+    const prev = selCur.value || "edf_bleu_base";
+    selCur.innerHTML = data.tariffs
+      .map((t) => `<option value="${escapeAttr(t.id)}">${escapeHtml(t.name)}</option>`)
+      .join("");
+    if (data.tariffs.some((t) => t.id === prev)) {
+      selCur.value = prev;
+    }
+  }
+
+  async function loadConfigForm() {
+    const cfg = await api("/config");
+    $("cfg-ha-url").value = cfg.ha_url || "";
+    $("cfg-ha-token").value = cfg.ha_token || "";
+    $("cfg-import").value = cfg.grid_import_entity || "";
+    $("cfg-export").value = cfg.grid_export_entity || "";
+    $("cfg-ev").value = cfg.ev_entity || "";
+    $("cfg-heating").value = cfg.heating_entity || "";
+    $("cfg-freezer").value = cfg.freezer_entity || "";
+    $("cfg-peak").value = cfg.power_peak_entity || "";
+    $("cfg-days").value = cfg.days_history || 365;
+
+    if (cfg.subscribed_kva) $("sel-kva").value = String(cfg.subscribed_kva);
+    if (cfg.current_tariff_id && state.tariffsList.some((t) => t.id === cfg.current_tariff_id)) {
+      $("sel-current-tariff").value = cfg.current_tariff_id;
+    }
+    if (typeof cfg.solar_export_price_eur === "number") {
+      $("inp-oa-price").value = String(cfg.solar_export_price_eur);
+    }
+    updateSliderLabels();
+  }
+
+  function readConfigForm() {
+    return {
+      ha_url: $("cfg-ha-url").value.trim(),
+      ha_token: $("cfg-ha-token").value.trim(),
+      grid_import_entity: $("cfg-import").value.trim(),
+      grid_export_entity: $("cfg-export").value.trim(),
+      ev_entity: $("cfg-ev").value.trim(),
+      heating_entity: $("cfg-heating").value.trim(),
+      freezer_entity: $("cfg-freezer").value.trim(),
+      power_peak_entity: $("cfg-peak").value.trim(),
+      days_history: parseInt($("cfg-days").value, 10) || 365,
+      current_tariff_id: $("sel-current-tariff").value || "edf_bleu_base",
+      subscribed_kva: parseInt($("sel-kva").value, 10) || 9,
+      solar_export_price_eur: parseFloat($("inp-oa-price").value) || 0.1,
+      publish_ha_sensors: false,
+    };
+  }
+
+  function setFeedback(elId, msg, isErr = false) {
+    const el = $(elId);
+    el.textContent = msg;
+    el.className = `feedback-line ${isErr ? "feedback-err" : "feedback-ok"}`;
+  }
+
+  function bindEvents() {
+    const reactiveIds = [
+      "sel-current-tariff",
+      "sel-kva",
+      "sel-solar-mode",
+      "inp-oa-price",
+      "inp-vb-monthly",
+      "inp-vb-turpe",
+      "inp-ev-hc",
+      "inp-ev-solar",
+      "inp-heat-red",
+      "inp-gen-hc",
+      "inp-battery",
+      "inp-battery-price",
+      "inp-battery-life",
+      "inp-battery-arb",
+    ];
+    reactiveIds.forEach((id) => {
+      $(id).addEventListener("input", scheduleSimulate);
+      $(id).addEventListener("change", scheduleSimulate);
+    });
+
+    $("btn-goto-battery").addEventListener("click", () => switchTab("battery"));
+
+    document.querySelectorAll(".bat-preset-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        $("inp-battery").value = btn.dataset.cap;
+        $("inp-battery-price").value = btn.dataset.price;
+        scheduleSimulate();
+      });
+    });
+
+    $("btn-reset-whatif").addEventListener("click", () => {
+      $("inp-ev-hc").value = "0";
+      $("inp-ev-solar").value = "0";
+      $("inp-heat-red").value = "0";
+      $("inp-gen-hc").value = "0";
+      $("inp-battery").value = "0";
+      $("inp-battery-price").value = "4500";
+      $("inp-battery-life").value = "12";
+      $("inp-battery-arb").checked = false;
+      $("sel-solar-mode").value = "oa_sell";
+      $("inp-oa-price").value = "0.10";
+      scheduleSimulate();
+    });
+
+    $("sel-breakdown-tariff").addEventListener("change", (e) => {
+      state.selectedBreakdownTariffId = e.target.value;
+      if (state.simulation) renderAppliancesTab(state.simulation);
+    });
+
+    // HA Config actions
+    $("ha-config-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        await api("/config", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(readConfigForm()),
+        });
+        setFeedback("ha-feedback", "Configuration enregistrée.");
+      } catch (err) {
+        setFeedback("ha-feedback", err.message, true);
+      }
+    });
+
+    $("btn-ha-test").addEventListener("click", async () => {
+      setFeedback("ha-feedback", "Test de connexion en cours...");
+      try {
+        const res = await api("/ha/test", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(readConfigForm()),
+        });
+        if (res.connected) {
+          $("energy-entities-list").innerHTML = res.energy_entities
+            .map((e) => `<option value="${escapeAttr(e.entity_id)}">${escapeHtml(e.name)} (${e.unit})</option>`)
+            .join("");
+          $("power-entities-list").innerHTML = res.power_entities
+            .map((e) => `<option value="${escapeAttr(e.entity_id)}">${escapeHtml(e.name)} (${e.unit})</option>`)
+            .join("");
+          setFeedback(
+            "ha-feedback",
+            `${res.message} ${res.energy_entities.length} entités énergie et ${res.power_entities.length} entités puissance détectées (autocomplétion active).`
+          );
+        } else {
+          setFeedback("ha-feedback", res.message, true);
+        }
+      } catch (err) {
+        setFeedback("ha-feedback", err.message, true);
+      }
+    });
+
+    $("btn-ha-sync").addEventListener("click", async () => {
+      setFeedback("ha-feedback", "Lecture des Long-Term Statistics Home Assistant...");
+      try {
+        const res = await api("/ha/sync", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(readConfigForm()),
+        });
+        setFeedback("ha-feedback", `Synchronisé : ${res.hours_loaded} heures importées depuis HA.`);
+        await runSimulationNow();
+      } catch (err) {
+        setFeedback("ha-feedback", err.message, true);
+      }
+    });
+
+    $("btn-ha-publish").addEventListener("click", async () => {
+      setFeedback("ha-feedback", "Publication des capteurs synthèse dans HA...");
+      try {
+        const res = await api("/ha/publish-sensors", { method: "POST" });
+        setFeedback("ha-feedback", `${res.count} capteurs publiés : ${res.published.join(", ")}`);
+      } catch (err) {
+        setFeedback("ha-feedback", err.message, true);
+      }
+    });
+
+    $("btn-load-demo").addEventListener("click", async () => {
+      await api("/data/demo", { method: "POST" });
+      setFeedback("ha-feedback", "Jeu de données réaliste (Démo 6 kWc + VE + Chauffage) rechargé.");
+      await runSimulationNow();
+    });
+
+    // Enedis CSV Upload
+    $("btn-upload-csv").addEventListener("click", async () => {
+      const file = $("inp-enedis-csv").files[0];
+      if (!file) {
+        setFeedback("csv-feedback", "Sélectionnez d'abord un fichier CSV Enedis.", true);
+        return;
+      }
+      setFeedback("csv-feedback", "Import en cours...");
+      const fd = new FormData();
+      fd.append("file", file);
+      try {
+        const res = await api("/data/import-enedis", { method: "POST", body: fd });
+        setFeedback("csv-feedback", `Import réussi : ${res.hours_loaded} heures chargées.`);
+        await runSimulationNow();
+      } catch (err) {
+        setFeedback("csv-feedback", err.message, true);
+      }
+    });
+
+    // YAML Editor
+    $("btn-save-yaml").addEventListener("click", async () => {
+      try {
+        const res = await api("/tariffs", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ yaml_text: $("yaml-editor").value }),
+        });
+        await loadTariffsAndPopulateSelectors();
+        setFeedback("yaml-feedback", `${res.count} offres validées et sauvegardées.`);
+        await runSimulationNow();
+      } catch (err) {
+        setFeedback("yaml-feedback", err.message, true);
+      }
+    });
+
+    $("btn-reset-yaml").addEventListener("click", async () => {
+      await api("/tariffs/reset", { method: "POST" });
+      await loadTariffsAndPopulateSelectors();
+      setFeedback("yaml-feedback", "Catalogue tarifaire par défaut rétabli.");
+      await runSimulationNow();
+    });
+  }
+
+  /* ------------------ Helpers ------------------ */
+  function shortName(name) {
+    return name.replace("EDF Tarif Bleu — ", "").replace("EDF ", "");
+  }
+
+  function formatMonth(ym) {
+    const [y, m] = ym.split("-");
+    const names = ["Jan", "Fév", "Mar", "Avr", "Mai", "Juin", "Juil", "Août", "Sep", "Oct", "Nov", "Déc"];
+    return `${names[parseInt(m, 10) - 1] || m} ${y}`;
+  }
+
+  function formatMonthShort(ym) {
+    const [, m] = ym.split("-");
+    const names = ["Jan", "Fév", "Mar", "Avr", "Mai", "Juin", "Juil", "Août", "Sep", "Oct", "Nov", "Déc"];
+    return names[parseInt(m, 10) - 1] || m;
+  }
+
+  function escapeHtml(s) {
+    return String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function escapeAttr(s) {
+    return escapeHtml(s).replace(/'/g, "&#39;");
+  }
+
+  /* ------------------ Bootstrap ------------------ */
+  async function init() {
+    initTabs();
+    bindEvents();
+    await loadTariffsAndPopulateSelectors();
+    await loadConfigForm();
+    await runSimulationNow();
+  }
+
+  init().catch((err) => {
+    console.error("Initialization failed:", err);
+    $("dataset-subtitle").textContent = `Erreur d'initialisation : ${err.message}`;
+  });
+})();

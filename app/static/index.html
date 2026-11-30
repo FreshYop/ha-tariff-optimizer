@@ -1,0 +1,620 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tariff Optimizer — Comparateur Électrique Home Assistant</title>
+  <meta name="description" content="Simulateur rétrospectif d'abonnements EDF et fournisseurs alternatifs sur données réelles Home Assistant : solaire, VE, chauffage et puissance kVA." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="topbar-brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
+          </svg>
+        </div>
+        <div>
+          <h1 class="brand-title">Tariff Optimizer</h1>
+          <p class="brand-subtitle" id="dataset-subtitle">Chargement des données...</p>
+        </div>
+      </div>
+
+      <nav class="tab-nav" role="tablist" aria-label="Navigation principale">
+        <button class="tab-btn active" role="tab" aria-selected="true" data-tab="compare" id="tab-compare">Comparateur &amp; What-If</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-tab="battery" id="tab-battery">Batterie &amp; Amortissement</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-tab="appliances" id="tab-appliances">Postes &amp; Solaire</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-tab="kva" id="tab-kva">Puissance kVA</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-tab="settings" id="tab-settings">Sources HA &amp; Tarifs YAML</button>
+      </nav>
+
+      <div class="topbar-meta">
+        <span class="source-tag" id="source-badge">Démo</span>
+      </div>
+    </header>
+
+    <!-- Main Content -->
+    <main class="main-content">
+      <!-- TAB 1: COMPARE & WHAT-IF -->
+      <section class="tab-panel active" id="panel-compare" role="tabpanel">
+        <!-- Executive KPI Strip -->
+        <div class="kpi-strip">
+          <article class="kpi-tile kpi-highlight">
+            <span class="kpi-label">Meilleure offre sur la période</span>
+            <div class="kpi-value-row">
+              <strong class="kpi-value" id="kpi-best-name">—</strong>
+            </div>
+            <span class="kpi-sub" id="kpi-best-total">—</span>
+          </article>
+
+          <article class="kpi-tile">
+            <span class="kpi-label">Économie vs contrat actuel</span>
+            <div class="kpi-value-row">
+              <strong class="kpi-value mono text-emerald" id="kpi-savings">—</strong>
+            </div>
+            <span class="kpi-sub" id="kpi-current-ref">—</span>
+          </article>
+
+          <article class="kpi-tile">
+            <span class="kpi-label">Seuil de rentabilité HP/HC</span>
+            <div class="kpi-value-row">
+              <strong class="kpi-value mono" id="kpi-hc-share">—</strong>
+              <span class="kpi-inline-note" id="kpi-hc-target">seuil —</span>
+            </div>
+            <span class="kpi-sub" id="kpi-hc-verdict">—</span>
+          </article>
+
+          <article class="kpi-tile">
+            <span class="kpi-label">Bilan Soutirage / Injection</span>
+            <div class="kpi-value-row">
+              <strong class="kpi-value mono" id="kpi-import-kwh">—</strong>
+            </div>
+            <span class="kpi-sub" id="kpi-export-kwh">—</span>
+          </article>
+        </div>
+
+        <!-- Split Workspace: What-If Controls + Results -->
+        <div class="workspace-grid">
+          <!-- Left Control Rail -->
+          <aside class="panel controls-rail" aria-label="Paramètres de simulation What-If">
+            <div class="panel-header">
+              <h2>Paramètres &amp; What-If</h2>
+              <button class="btn-text" id="btn-reset-whatif" type="button">Réinitialiser</button>
+            </div>
+
+            <div class="control-group">
+              <label class="field-label" for="sel-current-tariff">Contrat actuel (référence)</label>
+              <select id="sel-current-tariff" class="select-input"></select>
+            </div>
+
+            <div class="control-row-2">
+              <div class="control-group">
+                <label class="field-label" for="sel-kva">Puissance (kVA)</label>
+                <select id="sel-kva" class="select-input">
+                  <option value="6">6 kVA</option>
+                  <option value="9" selected>9 kVA</option>
+                  <option value="12">12 kVA</option>
+                  <option value="15">15 kVA</option>
+                </select>
+              </div>
+              <div class="control-group">
+                <label class="field-label" for="sel-solar-mode">Valorisation surplus</label>
+                <select id="sel-solar-mode" class="select-input">
+                  <option value="oa_sell">Revente OA</option>
+                  <option value="virtual_battery">Batterie virtuelle</option>
+                  <option value="none">Sans vente (CACSI)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="control-group" id="group-oa-price">
+              <div class="slider-header">
+                <label class="field-label" for="inp-oa-price">Tarif rachat surplus OA</label>
+                <span class="mono slider-val" id="val-oa-price">0,100 €/kWh</span>
+              </div>
+              <input type="range" id="inp-oa-price" min="0" max="0.20" step="0.005" value="0.10" class="slider" />
+            </div>
+
+            <div class="control-group hidden" id="group-vb-params">
+              <div class="control-row-2">
+                <div>
+                  <label class="field-label" for="inp-vb-monthly">Abo. BV (€/mois)</label>
+                  <input type="number" id="inp-vb-monthly" min="0" max="50" step="0.5" value="12" class="text-input mono" />
+                </div>
+                <div>
+                  <label class="field-label" for="inp-vb-turpe">TURPE (€/kWh)</label>
+                  <input type="number" id="inp-vb-turpe" min="0" max="0.25" step="0.005" value="0.055" class="text-input mono" />
+                </div>
+              </div>
+            </div>
+
+            <hr class="divider" />
+            <p class="section-kicker">Pilotage sous-compteurs (HA)</p>
+
+            <div class="control-group">
+              <div class="slider-header">
+                <label class="field-label" for="inp-ev-hc">Recharge VE décalée en HC</label>
+                <span class="mono slider-val" id="val-ev-hc">0 %</span>
+              </div>
+              <input type="range" id="inp-ev-hc" min="0" max="100" step="5" value="0" class="slider" />
+              <p class="field-hint">Déplace les recharges VE hors HC vers les créneaux HC / Super HC de chaque offre.</p>
+            </div>
+
+            <div class="control-group">
+              <div class="slider-header">
+                <label class="field-label" for="inp-ev-solar">Recharge VE sur surplus solaire</label>
+                <span class="mono slider-val" id="val-ev-solar">0 %</span>
+              </div>
+              <input type="range" id="inp-ev-solar" min="0" max="100" step="5" value="0" class="slider" />
+              <p class="field-hint">Simule une borne pilotée (ex. EVCC / HA) absorbant l'injection solaire du jour.</p>
+            </div>
+
+            <div class="control-group">
+              <div class="slider-header">
+                <label class="field-label" for="inp-heat-red">Effacement chauffage Jours Rouges</label>
+                <span class="mono slider-val" id="val-heat-red">0 %</span>
+              </div>
+              <input type="range" id="inp-heat-red" min="0" max="100" step="5" value="0" class="slider" />
+              <p class="field-hint">Réduit le poste chauffage en HP Rouge (Tempo) ou Sobriété (Zen Flex) : poêle, délestage.</p>
+            </div>
+
+            <div class="control-group">
+              <div class="slider-header">
+                <label class="field-label" for="inp-gen-hc">Décalage autres usages HP → HC</label>
+                <span class="mono slider-val" id="val-gen-hc">0 %</span>
+              </div>
+              <input type="range" id="inp-gen-hc" min="0" max="50" step="5" value="0" class="slider" />
+              <p class="field-hint">Lave-linge, lave-vaisselle, ECS programmés en heures creuses.</p>
+            </div>
+
+            <hr class="divider" />
+            <p class="section-kicker">Simulation achat batterie</p>
+
+            <div class="control-group">
+              <div class="slider-header">
+                <label class="field-label" for="inp-battery">Capacité batterie</label>
+                <span class="mono slider-val" id="val-battery">0 kWh</span>
+              </div>
+              <input type="range" id="inp-battery" min="0" max="30" step="1" value="0" class="slider" />
+              <div class="control-row-2" style="margin-top: 8px;">
+                <div>
+                  <label class="field-label" for="inp-battery-price">Prix d'achat (€)</label>
+                  <input type="number" id="inp-battery-price" min="0" max="50000" step="100" value="4500" class="text-input mono" />
+                </div>
+                <div>
+                  <label class="field-label" for="inp-battery-life">Durée de vie (ans)</label>
+                  <input type="number" id="inp-battery-life" min="3" max="25" step="1" value="12" class="text-input mono" />
+                </div>
+              </div>
+              <label class="checkbox-row" for="inp-battery-arb">
+                <input type="checkbox" id="inp-battery-arb" />
+                <span>Arbitrage réseau HC → HP / Jours Rouges</span>
+              </label>
+              <div id="battery-mini-roi" class="battery-mini-roi hidden">
+                <div class="battery-mini-roi-line">
+                  <span id="battery-roi-summary">—</span>
+                  <button type="button" class="btn-text" id="btn-goto-battery">Détails →</button>
+                </div>
+              </div>
+              <p class="field-hint" id="battery-feedback">Rendement A/R 90 %, puissance max 3 kW.</p>
+            </div>
+          </aside>
+
+          <!-- Right Results Column -->
+          <div class="results-column">
+            <!-- Ranking Table Panel -->
+            <section class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2>Classement annuel des offres</h2>
+                  <p class="panel-sub">Coût net TTC = Abonnement + Énergie soutirée − Revente surplus</p>
+                </div>
+                <span class="status-pill" id="sim-status">Prêt</span>
+              </div>
+
+              <div class="table-wrap">
+                <table class="data-table" id="tariffs-table">
+                  <thead>
+                    <tr>
+                      <th>Offre</th>
+                      <th class="num">Abonnement</th>
+                      <th class="num">Énergie</th>
+                      <th class="num">Surplus / BV</th>
+                      <th class="num">Total Net</th>
+                      <th class="num">Écart / Actuel</th>
+                      <th class="num">€/kWh moy.</th>
+                    </tr>
+                  </thead>
+                  <tbody id="tariffs-tbody"></tbody>
+                </table>
+              </div>
+            </section>
+
+            <!-- Monthly Trajectory Panel -->
+            <section class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2>Comparaison mois par mois</h2>
+                  <p class="panel-sub">Visualise la saisonnalité entre votre contrat actuel, la meilleure offre et EDF Tempo</p>
+                </div>
+                <div class="chart-legend" id="monthly-legend"></div>
+              </div>
+              <div class="chart-box" id="chart-monthly"></div>
+            </section>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: BATTERY & AMORTIZATION -->
+      <section class="tab-panel" id="panel-battery" role="tabpanel">
+        <!-- Empty state when capacity == 0 -->
+        <div class="panel battery-empty" id="battery-empty-state">
+          <h2>Simuler l'achat d'une batterie domestique</h2>
+          <p class="panel-sub" style="margin-bottom: 16px;">Définissez une capacité et un prix d'achat dans le panneau What-If ou testez l'un des scénarios courants ci-dessous pour visualiser son utilisation au quotidien et son amortissement réel (manque à gagner revente OA inclus).</p>
+          <div class="btn-row">
+            <button type="button" class="btn btn-secondary bat-preset-btn" data-cap="5" data-price="2800">5 kWh · 2 800 €</button>
+            <button type="button" class="btn btn-primary bat-preset-btn" data-cap="10" data-price="4800">10 kWh · 4 800 €</button>
+            <button type="button" class="btn btn-secondary bat-preset-btn" data-cap="15" data-price="6800">15 kWh · 6 800 €</button>
+          </div>
+        </div>
+
+        <!-- Active battery analysis -->
+        <div id="battery-active-content" class="hidden">
+          <!-- Inline Quick Controls Strip -->
+          <div class="panel battery-toolbar">
+            <div class="battery-toolbar-info">
+              <strong id="bat-hdr-title">—</strong>
+              <span class="panel-sub" id="bat-hdr-sub">—</span>
+            </div>
+            <div class="btn-row">
+              <button type="button" class="btn btn-secondary bat-preset-btn" data-cap="5" data-price="2800">5 kWh (2,8 k€)</button>
+              <button type="button" class="btn btn-secondary bat-preset-btn" data-cap="10" data-price="4800">10 kWh (4,8 k€)</button>
+              <button type="button" class="btn btn-secondary bat-preset-btn" data-cap="15" data-price="6800">15 kWh (6,8 k€)</button>
+            </div>
+          </div>
+
+          <!-- Battery KPI Strip -->
+          <div class="kpi-strip">
+            <article class="kpi-tile kpi-highlight">
+              <span class="kpi-label">Temps d'amortissement (ROI)</span>
+              <div class="kpi-value-row">
+                <strong class="kpi-value mono" id="bat-kpi-payback">—</strong>
+              </div>
+              <span class="kpi-sub" id="bat-kpi-amort">—</span>
+            </article>
+
+            <article class="kpi-tile">
+              <span class="kpi-label">Gain net réel / an</span>
+              <div class="kpi-value-row">
+                <strong class="kpi-value mono text-emerald" id="bat-kpi-savings">—</strong>
+              </div>
+              <span class="kpi-sub" id="bat-kpi-savings-detail">—</span>
+            </article>
+
+            <article class="kpi-tile">
+              <span class="kpi-label">Coût du kWh stocké (LCOS)</span>
+              <div class="kpi-value-row">
+                <strong class="kpi-value mono" id="bat-kpi-lcos">—</strong>
+              </div>
+              <span class="kpi-sub" id="bat-kpi-profit">—</span>
+            </article>
+
+            <article class="kpi-tile">
+              <span class="kpi-label">Utilisation &amp; Cycles / an</span>
+              <div class="kpi-value-row">
+                <strong class="kpi-value mono" id="bat-kpi-cycles">—</strong>
+              </div>
+              <span class="kpi-sub" id="bat-kpi-days">—</span>
+            </article>
+          </div>
+
+          <!-- 24h Daily Cycle + Monthly Usage -->
+          <div class="two-col-grid">
+            <section class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2>Cycle quotidien moyen (24 h)</h2>
+                  <p class="panel-sub">Charge solaire / réseau, décharge et courbe du niveau de charge moyen (SOC %)</p>
+                </div>
+                <div class="chart-legend" id="bat-hourly-legend"></div>
+              </div>
+              <div class="chart-box" id="chart-bat-hourly"></div>
+            </section>
+
+            <section class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2>Utilisation &amp; économies mois par mois</h2>
+                  <p class="panel-sub">Énergie restituée (kWh) et gain net (€) selon la saisonnalité solaire</p>
+                </div>
+                <div class="chart-legend" id="bat-monthly-legend"></div>
+              </div>
+              <div class="chart-box" id="chart-bat-monthly"></div>
+            </section>
+          </div>
+
+          <!-- 365-Day Daily Utilization Timeline -->
+          <section class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>Utilisation au quotidien sur l'année (365 jours)</h2>
+                <p class="panel-sub">Chaque barre représente l'énergie restituée (en % de la capacité batterie) jour par jour · survolez pour voir SOC min/max et kWh</p>
+              </div>
+              <div class="chart-legend">
+                <span class="legend-item"><span class="legend-swatch" style="background:#0d7a5f"></span>Jour Bleu/Blanc</span>
+                <span class="legend-item"><span class="legend-swatch" style="background:#c42424"></span>Jour Rouge Tempo</span>
+                <span class="legend-item"><span class="legend-swatch" style="background:#d97706"></span>Charge pleine (≥90 % SOC)</span>
+              </div>
+            </div>
+            <div class="chart-box" id="chart-bat-daily" style="min-height: 210px;"></div>
+          </section>
+
+          <!-- ROI by Tariff Table -->
+          <section class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>Rentabilité de cette batterie selon l'offre choisie</h2>
+                <p class="panel-sub">La rentabilité d'une batterie dépend fortement de l'écart entre le prix du kWh soutiré et la revente OA</p>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Offre</th>
+                    <th class="num">Sans batterie</th>
+                    <th class="num">Avec batterie</th>
+                    <th class="num">Éco. réseau</th>
+                    <th class="num">Manque OA</th>
+                    <th class="num">Gain net / an</th>
+                    <th class="num">Cycles / an</th>
+                    <th class="num">Amortissement</th>
+                    <th class="num">Bilan durée de vie</th>
+                  </tr>
+                </thead>
+                <tbody id="bat-roi-tbody"></tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <!-- TAB 3: APPLIANCES & SOLAR -->
+      <section class="tab-panel" id="panel-appliances" role="tabpanel">
+        <div class="two-col-grid">
+          <section class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>Coût réel par poste</h2>
+                <p class="panel-sub">Attribution horaire de la facture selon les sous-compteurs remontés</p>
+              </div>
+              <select id="sel-breakdown-tariff" class="select-input select-compact"></select>
+            </div>
+            <div id="appliance-bars" class="appliance-list"></div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>Bilan Solaire &amp; Stockage</h2>
+                <p class="panel-sub">Valorisation du surplus photovoltaïque sur l'offre optimale</p>
+              </div>
+            </div>
+            <div id="solar-metrics-grid" class="mini-metrics-grid"></div>
+          </section>
+        </div>
+
+        <section class="panel">
+          <div class="panel-header">
+            <div>
+              <h2>Profil horaire moyen (24 h)</h2>
+              <p class="panel-sub">Consommation soutirée empilée par poste vs injection solaire moyenne</p>
+            </div>
+            <div class="chart-legend" id="hourly-legend"></div>
+          </div>
+          <div class="chart-box" id="chart-hourly"></div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-header">
+            <div>
+              <h2>Top 10 des journées les plus coûteuses</h2>
+              <p class="panel-sub">Identifie les pics hivernaux, recharges VE ou jours rouges Tempo les plus impactants</p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Tempo</th>
+                  <th class="num">Soutirage</th>
+                  <th class="num">Chauffage</th>
+                  <th class="num">VE</th>
+                  <th class="num">Injection</th>
+                  <th class="num">Coût Actuel</th>
+                  <th class="num">Coût Optimal</th>
+                  <th class="num">Coût Tempo</th>
+                </tr>
+              </thead>
+              <tbody id="expensive-days-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+      </section>
+
+      <!-- TAB 3: KVA OPTIMIZATION -->
+      <section class="tab-panel" id="panel-kva" role="tabpanel">
+        <section class="panel">
+          <div class="panel-header">
+            <div>
+              <h2>Optimisation de la puissance souscrite (kVA)</h2>
+              <p class="panel-sub">Analyse des dépassements horaires et du potentiel de délestage VE / Chauffage via Home Assistant</p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Palier</th>
+                  <th class="num">Abonnement / an</th>
+                  <th class="num">Écart / actuel</th>
+                  <th class="num">Heures &gt; seuil</th>
+                  <th class="num">Jours concernés</th>
+                  <th class="num">Dépassement max</th>
+                  <th class="num">Écrêtable (VE/Chauf.)</th>
+                  <th>Diagnostic</th>
+                </tr>
+              </thead>
+              <tbody id="kva-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-header">
+            <div>
+              <h2>Comment exploiter ce diagnostic dans Home Assistant</h2>
+            </div>
+          </div>
+          <div class="advice-grid">
+            <div class="advice-card">
+              <h3>1. Délestage dynamique de la borne VE</h3>
+              <p>Une automatisation HA qui abaisse l'ampérage de charge (ou met en pause) dès que la pince réseau dépasse 85 % du palier kVA élimine la majorité des pics nocturnes sans impact au réveil.</p>
+            </div>
+            <div class="advice-card">
+              <h3>2. Fil pilote / délestage chauffage</h3>
+              <p>Couper temporairement les radiateurs ou la PAC pendant 15–20 minutes lors des appels de cuisson + ECS permet souvent de descendre de 9 kVA à 6 kVA (ou de 12 à 9 kVA) pour ~43 €/an d'économie fixe garantie.</p>
+            </div>
+            <div class="advice-card">
+              <h3>3. Précision Linky vs pince</h3>
+              <p>Pour un audit au watt près des pics instantanés, configurez l'entité de puissance instantanée (<code>power_peak_entity</code> en W) afin que les statistiques LTS <code>max</code> soient utilisées plutôt que la moyenne horaire.</p>
+            </div>
+          </div>
+        </section>
+      </section>
+
+      <!-- TAB 4: HA SOURCES & YAML TARIFFS -->
+      <section class="tab-panel" id="panel-settings" role="tabpanel">
+        <div class="two-col-grid">
+          <!-- HA Connection & Entities -->
+          <section class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>Connexion Home Assistant (Long-Term Statistics)</h2>
+                <p class="panel-sub">Lit directement l'historique horaire via <code>recorder/statistics_during_period</code></p>
+              </div>
+            </div>
+
+            <form id="ha-config-form" class="form-stack">
+              <div class="control-row-2">
+                <div class="control-group">
+                  <label class="field-label" for="cfg-ha-url">URL Home Assistant (vide si Add-on)</label>
+                  <input type="text" id="cfg-ha-url" class="text-input" placeholder="http://homeassistant.local:8123" />
+                </div>
+                <div class="control-group">
+                  <label class="field-label" for="cfg-ha-token">Jeton d'accès longue durée</label>
+                  <input type="password" id="cfg-ha-token" class="text-input" placeholder="Auto via SUPERVISOR_TOKEN en Add-on" />
+                </div>
+              </div>
+
+              <div class="control-row-2">
+                <div class="control-group">
+                  <label class="field-label" for="cfg-import">Entité soutirage réseau (kWh / Wh)</label>
+                  <input type="text" id="cfg-import" class="text-input mono" list="energy-entities-list" />
+                </div>
+                <div class="control-group">
+                  <label class="field-label" for="cfg-export">Entité injection solaire (optionnel)</label>
+                  <input type="text" id="cfg-export" class="text-input mono" list="energy-entities-list" />
+                </div>
+              </div>
+
+              <div class="control-row-2">
+                <div class="control-group">
+                  <label class="field-label" for="cfg-ev">Entité Véhicule Électrique</label>
+                  <input type="text" id="cfg-ev" class="text-input mono" list="energy-entities-list" />
+                </div>
+                <div class="control-group">
+                  <label class="field-label" for="cfg-heating">Entité Chauffage</label>
+                  <input type="text" id="cfg-heating" class="text-input mono" list="energy-entities-list" />
+                </div>
+              </div>
+
+              <div class="control-row-2">
+                <div class="control-group">
+                  <label class="field-label" for="cfg-freezer">Entité Congélateur</label>
+                  <input type="text" id="cfg-freezer" class="text-input mono" list="energy-entities-list" />
+                </div>
+                <div class="control-group">
+                  <label class="field-label" for="cfg-peak">Entité Puissance instantanée (W / kW)</label>
+                  <input type="text" id="cfg-peak" class="text-input mono" list="power-entities-list" />
+                </div>
+              </div>
+
+              <div class="control-group">
+                <label class="field-label" for="cfg-days">Profondeur d'historique (jours)</label>
+                <input type="number" id="cfg-days" min="30" max="1095" value="365" class="text-input mono" style="max-width: 140px;" />
+              </div>
+
+              <datalist id="energy-entities-list"></datalist>
+              <datalist id="power-entities-list"></datalist>
+
+              <div class="btn-row">
+                <button type="button" class="btn btn-secondary" id="btn-ha-test">Tester &amp; lister les entités</button>
+                <button type="submit" class="btn btn-secondary" id="btn-ha-save">Enregistrer</button>
+                <button type="button" class="btn btn-primary" id="btn-ha-sync">Synchroniser depuis HA</button>
+              </div>
+              <div class="btn-row">
+                <button type="button" class="btn btn-secondary" id="btn-ha-publish">Publier capteurs synthèse dans HA</button>
+                <button type="button" class="btn btn-text" id="btn-load-demo">Recharger jeu de démo</button>
+              </div>
+              <p class="feedback-line" id="ha-feedback"></p>
+            </form>
+
+            <hr class="divider" />
+
+            <div>
+              <h3 class="sub-heading">Import CSV Enedis (fallback 30 min)</h3>
+              <p class="field-hint" style="margin-bottom: 10px;">Importez un export de courbe de charge depuis votre espace client Enedis si votre historique HA a moins d'un an.</p>
+              <div class="upload-row">
+                <input type="file" id="inp-enedis-csv" accept=".csv,.txt" class="file-input" />
+                <button type="button" class="btn btn-secondary" id="btn-upload-csv">Importer CSV</button>
+              </div>
+              <p class="feedback-line" id="csv-feedback"></p>
+            </div>
+          </section>
+
+          <!-- YAML Tariff Editor -->
+          <section class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>Grilles tarifaires (YAML déclaratif)</h2>
+                <p class="panel-sub">Ajoutez ou ajustez vos offres (Base, HP/HC, Tempo, Zen Flex, fournisseurs alternatifs)</p>
+              </div>
+              <button type="button" class="btn-text" id="btn-reset-yaml">Rétablir par défaut</button>
+            </div>
+
+            <textarea id="yaml-editor" class="code-editor mono" spellcheck="false" aria-label="Éditeur YAML des grilles tarifaires"></textarea>
+
+            <div class="btn-row" style="margin-top: 12px;">
+              <button type="button" class="btn btn-primary" id="btn-save-yaml">Valider &amp; Recalculer</button>
+            </div>
+            <p class="feedback-line" id="yaml-feedback"></p>
+          </section>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Floating Tooltip for Charts -->
+  <div id="chart-tooltip" class="chart-tooltip hidden" role="status" aria-live="polite"></div>
+
+  <script src="./static/app.js"></script>
+</body>
+</html>

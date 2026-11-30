@@ -1,0 +1,151 @@
+# Catalogue déclaratif des offres d'électricité (prix TTC indicatifs 2025/2026)
+# Modifiable librement depuis l'interface ou dans /data/custom_tariffs.yaml
+#
+# Types supportés :
+#   - base      : tarif unique (price_kwh)
+#   - tou       : tranches horaires (hc_hours, super_hc_hours, weekend_as_hc)
+#   - tempo     : 3 couleurs (BLUE/WHITE/RED) x HP/HC (hc_hours)
+#   - peak_days : jours éco vs jours sobriété (type EDF Zen Flex)
+
+tariffs:
+  - id: edf_bleu_base
+    name: "EDF Tarif Bleu — Base"
+    provider: "EDF"
+    type: base
+    description: "Tarif réglementé unique 24h/24, simple et prévisible."
+    subscriptions_annual:
+      6: 164.64
+      9: 207.48
+      12: 250.20
+      15: 290.52
+    rates:
+      base: 0.2016
+
+  - id: edf_bleu_hphc_nuit
+    name: "EDF Tarif Bleu — HP/HC (Nuit 22h–06h)"
+    provider: "EDF"
+    type: tou
+    description: "Tarif réglementé Heures Pleines / Heures Creuses classique nocturne."
+    subscriptions_annual:
+      6: 169.32
+      9: 215.16
+      12: 259.68
+      15: 301.20
+    hc_hours: [22, 23, 0, 1, 2, 3, 4, 5]
+    rates:
+      hp: 0.2146
+      hc: 0.1696
+
+  - id: edf_bleu_hphc_meridien
+    name: "EDF Tarif Bleu — HP/HC Méridiennes (02h–07h & 14h–17h)"
+    provider: "EDF"
+    type: tou
+    description: "Nouvelle répartition Enedis incluant 3h creuses l'après-midi (idéal sans solaire, à comparer avec solaire)."
+    subscriptions_annual:
+      6: 169.32
+      9: 215.16
+      12: 259.68
+      15: 301.20
+    hc_hours: [2, 3, 4, 5, 6, 14, 15, 16]
+    rates:
+      hp: 0.2146
+      hc: 0.1696
+
+  - id: edf_tempo
+    name: "EDF Tarif Bleu — Tempo"
+    provider: "EDF"
+    type: tempo
+    description: "300 jours Bleus très avantageux, 43 jours Blancs, 22 jours Rouges très chers en HP (06h–22h)."
+    subscriptions_annual:
+      6: 166.32
+      9: 209.40
+      12: 252.60
+      15: 293.16
+    hc_hours: [22, 23, 0, 1, 2, 3, 4, 5]
+    rates:
+      blue_hc: 0.1288
+      blue_hp: 0.1552
+      white_hc: 0.1447
+      white_hp: 0.1792
+      red_hc: 0.1518
+      red_hp: 0.6586
+
+  - id: edf_zen_weekend_hphc
+    name: "EDF Zen Week-End — Option HP/HC"
+    provider: "EDF"
+    type: tou
+    description: "Tarif réduit tout le week-end (sam/dim 24h/24) ainsi que les nuits de semaine."
+    subscriptions_annual:
+      6: 169.32
+      9: 215.16
+      12: 259.68
+      15: 301.20
+    hc_hours: [22, 23, 0, 1, 2, 3, 4, 5]
+    weekend_as_hc: true
+    rates:
+      hp: 0.2260
+      hc: 0.1670
+
+  - id: edf_zen_flex
+    name: "EDF Zen Flex"
+    provider: "EDF"
+    type: peak_days
+    description: "17h creuses par jour, 345 jours Éco et 20 jours Sobriété (HP 08h–13h & 18h–20h)."
+    subscriptions_annual:
+      6: 168.00
+      9: 213.60
+      12: 257.40
+      15: 298.80
+    hc_hours: [0, 1, 2, 3, 4, 5, 6, 7, 13, 14, 15, 16, 17, 20, 21, 22, 23]
+    rates:
+      eco_hc: 0.1460
+      eco_hp: 0.1950
+      peak_hc: 0.1460
+      peak_hp: 0.5800
+
+  - id: octopus_eco_conso_hphc
+    name: "Octopus Energy — Eco-Conso HP/HC"
+    provider: "Octopus Energy"
+    type: tou
+    description: "Offre de marché à prix fixe indexé sous le TRV, avec bonus cagnotte possible."
+    subscriptions_annual:
+      6: 168.00
+      9: 213.84
+      12: 258.00
+      15: 299.40
+    hc_hours: [22, 23, 0, 1, 2, 3, 4, 5]
+    rates:
+      hp: 0.1980
+      hc: 0.1540
+
+  - id: total_charge_heures_ve
+    name: "Offre Spéciale VE — Super Heures Creuses (02h–06h)"
+    provider: "TotalEnergies / Marché"
+    type: tou
+    description: "4h de Super Heures Creuses la nuit dédiées à la recharge véhicule électrique."
+    subscriptions_annual:
+      6: 171.60
+      9: 218.40
+      12: 262.80
+      15: 304.80
+    hc_hours: [23, 0, 1, 6]
+    super_hc_hours: [2, 3, 4, 5]
+    rates:
+      hp: 0.2220
+      hc: 0.1680
+      super_hc: 0.1240
+
+  - id: total_heures_eco
+    name: "TotalEnergies — Heures Éco HP/HC"
+    provider: "TotalEnergies"
+    type: tou
+    description: "Offre de marché HP/HC avec remise sur le prix du kWh HT par rapport au TRV."
+    subscriptions_annual:
+      6: 169.32
+      9: 215.16
+      12: 259.68
+      15: 301.20
+    hc_hours: [22, 23, 0, 1, 2, 3, 4, 5]
+    rates:
+      hp: 0.2045
+      hc: 0.1610
