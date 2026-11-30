@@ -7,6 +7,17 @@
     tariffsList: [],
     selectedBreakdownTariffId: null,
     debounceTimer: null,
+    inHaAddon: false,
+    energyEntities: [],
+    powerEntities: [],
+    selectedEntities: {
+      "cfg-import": "",
+      "cfg-export": "",
+      "cfg-ev": "",
+      "cfg-heating": "",
+      "cfg-freezer": "",
+      "cfg-peak": "",
+    },
   };
 
   const fmtEur = (n) =>
@@ -158,6 +169,12 @@
       `Du ${d.start_date} au ${d.end_date} · ${fmtNum(d.hours_count)} h (${stepTxt}) · Tempo : ${d.tempo_days_blue}B / ${d.tempo_days_white}W / ${d.tempo_days_red}R`;
     $("source-badge").textContent = d.source;
     $("source-badge").title = d.source;
+
+    const banner = $("demo-ha-banner");
+    if (banner) {
+      const isDemo = String(d.source || "").toLowerCase().includes("démo");
+      banner.classList.toggle("hidden", !(state.inHaAddon && isDemo));
+    }
   }
 
   function renderKpis(sim) {
@@ -991,16 +1008,144 @@
     }
   }
 
+  const ENERGY_SELECT_SPECS = [
+    { id: "cfg-import", cfgKey: "grid_import_entity", placeholder: "-- Sélectionner un capteur énergie --" },
+    { id: "cfg-export", cfgKey: "grid_export_entity", placeholder: "-- Aucun (désactivé) --" },
+    { id: "cfg-ev", cfgKey: "ev_entity", placeholder: "-- Aucun (désactivé) --" },
+    { id: "cfg-heating", cfgKey: "heating_entity", placeholder: "-- Aucun (désactivé) --" },
+    { id: "cfg-freezer", cfgKey: "freezer_entity", placeholder: "-- Aucun (désactivé) --" },
+  ];
+
+  const POWER_SELECT_SPECS = [
+    { id: "cfg-peak", cfgKey: "power_peak_entity", placeholder: "-- Aucun (estimation via kWh) --" },
+  ];
+
+  function formatEntityOptionLabel(ent) {
+    const stateVal =
+      ent.state && ent.state !== "unknown" && ent.state !== "unavailable"
+        ? ` · ${ent.state}${ent.unit ? " " + ent.unit : ""}`
+        : ent.unit
+        ? ` · ${ent.unit}`
+        : "";
+    return `${ent.name} — ${ent.entity_id}${stateVal}`;
+  }
+
+  function populateSingleEntitySelect(selectId, entities, placeholder, query, ltsOnly) {
+    const sel = $(selectId);
+    const currentVal = state.selectedEntities[selectId] || sel.value || "";
+    const q = query.trim().toLowerCase();
+
+    const matchesQuery = (e) =>
+      !q ||
+      e.entity_id.toLowerCase().includes(q) ||
+      (e.name || "").toLowerCase().includes(q);
+
+    const ltsList = entities.filter((e) => e.lts_compatible && matchesQuery(e));
+    const otherList = ltsOnly ? [] : entities.filter((e) => !e.lts_compatible && matchesQuery(e));
+
+    let html = `<option value="">${escapeHtml(placeholder)}</option>`;
+
+    const currentInList =
+      currentVal &&
+      (ltsList.some((e) => e.entity_id === currentVal) ||
+        otherList.some((e) => e.entity_id === currentVal));
+
+    if (currentVal && !currentInList) {
+      const known = entities.find((e) => e.entity_id === currentVal);
+      const lbl = known
+        ? `${formatEntityOptionLabel(known)} (sélection actuelle)`
+        : `${currentVal} (configuré)`;
+      html += `<option value="${escapeAttr(currentVal)}">${escapeHtml(lbl)}</option>`;
+    }
+
+    if (ltsList.length) {
+      html += `<optgroup label="Compatibles Long-Term Statistics (${ltsList.length})">`;
+      html += ltsList
+        .map((e) => `<option value="${escapeAttr(e.entity_id)}">${escapeHtml(formatEntityOptionLabel(e))}</option>`)
+        .join("");
+      html += `</optgroup>`;
+    }
+
+    if (otherList.length) {
+      html += `<optgroup label="Autres capteurs (${otherList.length})">`;
+      html += otherList
+        .map((e) => `<option value="${escapeAttr(e.entity_id)}">${escapeHtml(formatEntityOptionLabel(e))}</option>`)
+        .join("");
+      html += `</optgroup>`;
+    }
+
+    sel.innerHTML = html;
+    sel.value = currentVal;
+  }
+
+  function renderEntityDropdowns() {
+    const query = ($("entity-search-filter")?.value || "").trim();
+    const ltsOnly = Boolean($("chk-lts-only")?.checked);
+
+    ENERGY_SELECT_SPECS.forEach((spec) => {
+      populateSingleEntitySelect(spec.id, state.energyEntities, spec.placeholder, query, ltsOnly);
+    });
+    POWER_SELECT_SPECS.forEach((spec) => {
+      populateSingleEntitySelect(spec.id, state.powerEntities, spec.placeholder, query, ltsOnly);
+    });
+  }
+
+  async function fetchAndPopulateHaEntities(useFormCredentials = false, silent = false) {
+    const badge = $("ha-conn-badge");
+    if (!silent) setFeedback("ha-feedback", "Chargement des capteurs compatibles depuis Home Assistant...");
+    try {
+      const res = useFormCredentials
+        ? await api("/ha/test", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(readConfigForm()),
+          })
+        : await api("/ha/entities");
+
+      if (res.connected) {
+        state.energyEntities = res.energy_entities || [];
+        state.powerEntities = res.power_entities || [];
+        renderEntityDropdowns();
+        const ltsEnergy = state.energyEntities.filter((e) => e.lts_compatible).length;
+        badge.textContent = `${ltsEnergy} capteurs énergie`;
+        badge.style.background = "#e7f5f0";
+        badge.style.color = "#0d7a5f";
+        if (!silent) setFeedback("ha-feedback", res.message);
+      } else {
+        badge.textContent = "Hors ligne";
+        badge.style.background = "#eceef2";
+        badge.style.color = "#4c5563";
+        if (!silent) setFeedback("ha-feedback", res.message, true);
+      }
+    } catch (err) {
+      badge.textContent = "Erreur";
+      badge.style.background = "#fdecec";
+      badge.style.color = "#c42424";
+      if (!silent) setFeedback("ha-feedback", err.message, true);
+    }
+  }
+
   async function loadConfigForm() {
-    const cfg = await api("/config");
+    const [status, cfg] = await Promise.all([api("/status"), api("/config")]);
+    state.inHaAddon = Boolean(status.in_ha_addon);
+
+    if (state.inHaAddon) {
+      $("ha-advanced-conn").open = false;
+      $("ha-conn-summary").textContent =
+        "Connexion automatique via Supervisor HA (cliquer pour URL / Jeton manuel)";
+    }
+
     $("cfg-ha-url").value = cfg.ha_url || "";
     $("cfg-ha-token").value = cfg.ha_token || "";
-    $("cfg-import").value = cfg.grid_import_entity || "";
-    $("cfg-export").value = cfg.grid_export_entity || "";
-    $("cfg-ev").value = cfg.ev_entity || "";
-    $("cfg-heating").value = cfg.heating_entity || "";
-    $("cfg-freezer").value = cfg.freezer_entity || "";
-    $("cfg-peak").value = cfg.power_peak_entity || "";
+    state.selectedEntities["cfg-import"] = cfg.grid_import_entity || "";
+    state.selectedEntities["cfg-export"] = cfg.grid_export_entity || "";
+    state.selectedEntities["cfg-ev"] = cfg.ev_entity || "";
+    state.selectedEntities["cfg-heating"] = cfg.heating_entity || "";
+    state.selectedEntities["cfg-freezer"] = cfg.freezer_entity || "";
+    state.selectedEntities["cfg-peak"] = cfg.power_peak_entity || "";
+
+    renderEntityDropdowns();
+
     $("cfg-days").value = cfg.days_history || 365;
     $("cfg-med-prm").value = cfg.med_prm || "";
     $("cfg-med-token").value = cfg.med_token || "";
@@ -1015,6 +1160,11 @@
       $("inp-oa-price").value = String(cfg.solar_export_price_eur);
     }
     updateSliderLabels();
+
+    // Auto-discover compatible entities immediately when running inside HA or with saved token
+    if (status.has_token) {
+      await fetchAndPopulateHaEntities(false, true);
+    }
   }
 
   function readConfigForm() {
@@ -1068,6 +1218,17 @@
     });
 
     $("btn-goto-battery").addEventListener("click", () => switchTab("battery"));
+    $("btn-banner-setup").addEventListener("click", () => switchTab("settings"));
+
+    // Keep selected entity IDs tracked across live search filtering
+    [...ENERGY_SELECT_SPECS, ...POWER_SELECT_SPECS].forEach((spec) => {
+      $(spec.id).addEventListener("change", (e) => {
+        state.selectedEntities[spec.id] = e.target.value;
+      });
+    });
+
+    $("entity-search-filter").addEventListener("input", renderEntityDropdowns);
+    $("chk-lts-only").addEventListener("change", renderEntityDropdowns);
 
     document.querySelectorAll(".bat-preset-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -1112,39 +1273,26 @@
     });
 
     $("btn-ha-test").addEventListener("click", async () => {
-      setFeedback("ha-feedback", "Test de connexion en cours...");
-      try {
-        const res = await api("/ha/test", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(readConfigForm()),
-        });
-        if (res.connected) {
-          $("energy-entities-list").innerHTML = res.energy_entities
-            .map((e) => `<option value="${escapeAttr(e.entity_id)}">${escapeHtml(e.name)} (${e.unit})</option>`)
-            .join("");
-          $("power-entities-list").innerHTML = res.power_entities
-            .map((e) => `<option value="${escapeAttr(e.entity_id)}">${escapeHtml(e.name)} (${e.unit})</option>`)
-            .join("");
-          setFeedback(
-            "ha-feedback",
-            `${res.message} ${res.energy_entities.length} entités énergie et ${res.power_entities.length} entités puissance détectées (autocomplétion active).`
-          );
-        } else {
-          setFeedback("ha-feedback", res.message, true);
-        }
-      } catch (err) {
-        setFeedback("ha-feedback", err.message, true);
-      }
+      await fetchAndPopulateHaEntities(true, false);
     });
 
     $("btn-ha-sync").addEventListener("click", async () => {
-      setFeedback("ha-feedback", "Lecture des Long-Term Statistics Home Assistant...");
+      const cfg = readConfigForm();
+      if (!cfg.grid_import_entity) {
+        setFeedback("ha-feedback", "Sélectionnez d'abord votre capteur de soutirage réseau global.", true);
+        return;
+      }
+      setFeedback("ha-feedback", "Enregistrement et lecture des Long-Term Statistics Home Assistant...");
       try {
+        await api("/config", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(cfg),
+        });
         const res = await api("/ha/sync", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(readConfigForm()),
+          body: JSON.stringify(cfg),
         });
         setFeedback("ha-feedback", `Synchronisé : ${res.hours_loaded} heures importées depuis HA.`);
         await runSimulationNow();

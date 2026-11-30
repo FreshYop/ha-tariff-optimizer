@@ -419,11 +419,78 @@ def test_anomaly_detector_flags_freezer_rolling_spike():
     assert res.has_active_alert is True
 
 
+def test_classify_compatible_entities_filters_strictly():
+    from app.ha_client import classify_compatible_entities
+
+    fake_states = [
+        # Compatible LTS energy sensor
+        {
+            "entity_id": "sensor.pince_reseau_kwh",
+            "state": "4128.5",
+            "attributes": {
+                "friendly_name": "Pince Réseau Soutirage",
+                "device_class": "energy",
+                "state_class": "total_increasing",
+                "unit_of_measurement": "kWh",
+            },
+        },
+        # Energy sensor WITHOUT LTS state_class
+        {
+            "entity_id": "sensor.custom_energy_no_lts",
+            "state": "12",
+            "attributes": {
+                "friendly_name": "Ancien compteur énergie",
+                "device_class": "energy",
+                "unit_of_measurement": "kWh",
+            },
+        },
+        # Compatible LTS power sensor
+        {
+            "entity_id": "sensor.pince_puissance_w",
+            "state": "1250",
+            "attributes": {
+                "friendly_name": "Puissance Réseau",
+                "device_class": "power",
+                "state_class": "measurement",
+                "unit_of_measurement": "W",
+            },
+        },
+        # Incompatible sensors that MUST be excluded
+        {
+            "entity_id": "sensor.salon_temperature",
+            "state": "20.5",
+            "attributes": {"device_class": "temperature", "unit_of_measurement": "°C"},
+        },
+        {
+            "entity_id": "input_number.fake_kwh",
+            "state": "10",
+            "attributes": {"unit_of_measurement": "kWh"},
+        },
+        {
+            "entity_id": "sensor.tariff_optimizer_night_baseload",
+            "state": "240",
+            "attributes": {"device_class": "power", "unit_of_measurement": "W", "state_class": "measurement"},
+        },
+    ]
+
+    energy, power = classify_compatible_entities(fake_states)
+    assert [e["entity_id"] for e in energy] == ["sensor.pince_reseau_kwh", "sensor.custom_energy_no_lts"]
+    assert energy[0]["lts_compatible"] is True
+    assert energy[1]["lts_compatible"] is False
+    assert [p["entity_id"] for p in power] == ["sensor.pince_puissance_w"]
+    assert power[0]["lts_compatible"] is True
+
+
 def test_fastapi_endpoints_end_to_end():
     client = TestClient(app)
     r_status = client.get("/api/status")
     assert r_status.status_code == 200
     assert r_status.json()["hours_loaded"] == 365 * 24
+
+    r_ent = client.get("/api/ha/entities")
+    assert r_ent.status_code == 200
+    assert "energy_entities" in r_ent.json()
+    assert "power_entities" in r_ent.json()
 
     r_sim = client.post(
         "/api/simulate",

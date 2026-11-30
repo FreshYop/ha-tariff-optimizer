@@ -1,0 +1,48 @@
+configuration:
+  current_tariff_id:
+    name: Contrat actuel (référence)
+    description: Offre actuellement souscrite pour calculer les économies potentielles.
+  subscribed_kva:
+    name: Puissance souscrite (kVA)
+    description: Puissance actuelle de votre compteur Linky (6, 9, 12 ou 15 kVA).
+  solar_export_price_eur:
+    name: Tarif de rachat surplus solaire OA (€/kWh)
+    description: Prix de vente du surplus photovoltaïque (ex. 0.10 ou 0.04, mettre 0 en CACSI).
+  days_history:
+    name: Profondeur d'historique (jours)
+    description: Nombre de jours à analyser dans les Long-Term Statistics (365 recommandé).
+  publish_ha_sensors:
+    name: Publier les capteurs synthèse dans Home Assistant
+    description: Crée les capteurs de meilleure offre, économie, kVA optimal et anomalie de veille.
+  grid_import_entity:
+    name: Entité soutirage réseau (optionnel ici)
+    description: Laissez vide pour la sélectionner facilement via les listes déroulantes filtrées dans l'interface Web (onglet Sources HA).
+  grid_export_entity:
+    name: Entité injection solaire (optionnel ici)
+    description: Sélectionnable directement dans l'interface Web via liste déroulante filtrée.
+  ev_entity:
+    name: Entité Véhicule Électrique (optionnel ici)
+    description: Sélectionnable directement dans l'interface Web via liste déroulante filtrée.
+  heating_entity:
+    name: Entité Chauffage (optionnel ici)
+    description: Sélectionnable directement dans l'interface Web via liste déroulante filtrée.
+  freezer_entity:
+    name: Entité Congélateur (optionnel ici)
+    description: Sélectionnable directement dans l'interface Web via liste déroulante filtrée.
+  power_peak_entity:
+    name: Entité Puissance instantanée (optionnel ici)
+    description: Sélectionnable directement dans l'interface Web via liste déroulante filtrée (capteurs W / kW).
+  med_prm:
+    name: PRM / PDL Linky (MyElectricalData)
+    description: Optionnel — 14 chiffres pour récupérer la courbe de charge 30 min Enedis.
+  med_token:
+    name: Token MyElectricalData
+    description: Optionnel — jeton API MyElectricalData.
+  med_include_production:
+    name: Inclure la production solaire Linky
+    description: Récupère aussi la courbe d'injection solaire 30 min via MyElectricalData.
+  med_merge_ha_submeters:
+    name: Fusionner Linky avec les sous-compteurs HA
+    description: Combine la courbe 30 min Linky avec vos sous-compteurs Home Assistant.
+network:
+  8099/tcp: Interface Web directe (optionnel, l'accès Ingress est recommandé)

@@ -139,6 +139,12 @@ async def update_config(new_cfg: HAConfig):
     return {"status": "ok"}
 
 
+@app.get("/api/ha/entities")
+async def list_ha_entities():
+    client = HomeAssistantClient(state.config)
+    return await client.test_connection()
+
+
 @app.post("/api/ha/test")
 async def test_ha_connection(cfg: Optional[HAConfig] = None):
     effective = cfg or state.config
