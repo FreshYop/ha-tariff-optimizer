@@ -13,6 +13,7 @@
     selectedEntities: {
       "cfg-import": "",
       "cfg-export": "",
+      "cfg-solar-prod": "",
       "cfg-ev": "",
       "cfg-heating": "",
       "cfg-freezer": "",
@@ -76,6 +77,7 @@
     });
     if (state.simulation) {
       if (target === "compare") renderMonthlyChart(state.simulation);
+      if (target === "solar") renderSolarTab(state.simulation);
       if (target === "battery") renderBatteryTab(state.simulation);
       if (target === "appliances") {
         renderHourlyChart(state.simulation);
@@ -109,6 +111,13 @@
       solar_export_price_eur: parseFloat($("inp-oa-price").value) || 0.1,
       virtual_battery_monthly_eur: parseFloat($("inp-vb-monthly").value) || 12,
       virtual_battery_turpe_eur: parseFloat($("inp-vb-turpe").value) || 0.055,
+      solar_add_south_kwp: parseFloat($("inp-sol-south").value) || 0,
+      solar_add_east_kwp: parseFloat($("inp-sol-east").value) || 0,
+      solar_add_west_kwp: parseFloat($("inp-sol-west").value) || 0,
+      solar_add_price_eur: parseFloat($("inp-sol-price").value) || 0,
+      solar_add_tilt_deg: parseInt($("inp-sol-tilt").value, 10) || 30,
+      solar_add_lifespan_years: parseInt($("inp-sol-life").value, 10) || 25,
+      solar_latitude: parseFloat($("inp-sol-lat").value) || 46.5,
     };
   }
 
@@ -119,6 +128,9 @@
     $("val-heat-red").textContent = `${$("inp-heat-red").value} %`;
     $("val-gen-hc").textContent = `${$("inp-gen-hc").value} %`;
     $("val-battery").textContent = `${$("inp-battery").value} kWh`;
+    $("val-sol-south").textContent = `${fmtNum(parseFloat($("inp-sol-south").value) || 0, 1)} kWc`;
+    $("val-sol-east").textContent = `${fmtNum(parseFloat($("inp-sol-east").value) || 0, 1)} kWc`;
+    $("val-sol-west").textContent = `${fmtNum(parseFloat($("inp-sol-west").value) || 0, 1)} kWc`;
 
     const mode = $("sel-solar-mode").value;
     $("group-oa-price").classList.toggle("hidden", mode !== "oa_sell");
@@ -154,6 +166,7 @@
     renderKpis(sim);
     renderTariffsTable(sim);
     renderMonthlyChart(sim);
+    renderSolarTab(sim);
     renderBatteryTab(sim);
     renderAppliancesTab(sim);
     renderHourlyChart(sim);
@@ -201,9 +214,9 @@
       ? "HP/HC bat déjà le tarif Base sur votre profil."
       : `Il manque ${fmtNum(be.hphc_breakeven_pct - be.current_hc_share_pct, 1)} pts d'HC pour battre Base.`;
 
-    $("kpi-import-kwh").textContent = `${fmtNum(sim.dataset.total_import_kwh)} kWh`;
+    $("kpi-import-kwh").textContent = `${fmtNum(sim.solar_summary.total_import_kwh)} kWh`;
     $("kpi-export-kwh").textContent =
-      `Injection solaire : ${fmtNum(sim.dataset.total_export_kwh)} kWh · VE : ${fmtNum(sim.dataset.total_ev_kwh)} kWh`;
+      `Injection solaire : ${fmtNum(sim.solar_summary.total_export_kwh)} kWh · VE : ${fmtNum(sim.dataset.total_ev_kwh)} kWh`;
 
     const bat = sim.battery_analysis;
     const miniRoi = $("battery-mini-roi");
@@ -217,6 +230,20 @@
     } else {
       miniRoi.classList.add("hidden");
       $("battery-feedback").textContent = "Rendement A/R 90 %, puissance max 3 kW.";
+    }
+
+    const sa = sim.solar_analysis;
+    const solMini = $("solar-mini-roi");
+    const solCta = $("solar-mini-cta");
+    if (sa && sa.added_total_kwp > 0.01) {
+      solMini.classList.remove("hidden");
+      solCta.classList.add("hidden");
+      const pbTxt = sa.payback_years !== null ? `${fmtNum(sa.payback_years, 1)} ans` : "—";
+      $("solar-roi-summary").innerHTML =
+        `<strong>+${fmtNum(sa.added_total_kwp, 1)} kWc</strong> · +${fmtEur(sa.annual_net_savings_eur)}/an · ROI <strong>${pbTxt}</strong>`;
+    } else {
+      solMini.classList.add("hidden");
+      solCta.classList.remove("hidden");
     }
   }
 
@@ -541,7 +568,307 @@
       .join("");
   }
 
-  /* ------------------ Tab 2: Battery & Amortization ------------------ */
+  /* ------------------ Tab 2: Solar Production & Extension ------------------ */
+  function renderSolarTab(sim) {
+    const sa = sim.solar_analysis;
+    if (!sa) return;
+
+    const noSensorBanner = $("solar-no-sensor-banner");
+    if (noSensorBanner) {
+      noSensorBanner.classList.toggle("hidden", Boolean(sa.has_production_sensor));
+    }
+
+    // 1. Existing installation telemetry
+    $("sol-ex-prod").textContent = `${fmtNum(sa.existing_prod_kwh, 0)} kWh`;
+    $("sol-ex-kwp").textContent = sa.has_production_sensor
+      ? `Puissance crête estimée : ~${fmtNum(sa.estimated_existing_kwp, 1)} kWc`
+      : `Surplus injecté seul (est. ~${fmtNum(sa.estimated_existing_kwp, 1)} kWc)`;
+
+    $("sol-ex-sc").textContent = sa.has_production_sensor
+      ? `${fmtNum(sa.existing_self_consumption_rate_pct, 1)} %`
+      : "—";
+    $("sol-ex-sc-kwh").textContent = sa.has_production_sensor
+      ? `${fmtNum(sa.existing_self_consumed_kwh, 0)} kWh autoconso. · ${fmtNum(sa.existing_export_kwh, 0)} kWh injectés`
+      : `${fmtNum(sa.existing_export_kwh, 0)} kWh injectés (capteur PV non lié)`;
+
+    $("sol-ex-auto").textContent = sa.has_production_sensor
+      ? `${fmtNum(sa.existing_autoproduction_rate_pct, 1)} %`
+      : "—";
+
+    $("sol-ex-savings").textContent = `${fmtEurExact(sa.existing_annual_savings_eur)} / an`;
+    $("sol-ex-ref").textContent = `Sur offre optimale : ${shortName(sa.reference_tariff_name)}`;
+
+    // 2. Extension KPI strip
+    const extKpis = $("solar-ext-kpis");
+    if (sa.added_total_kwp > 0.01) {
+      extKpis.classList.remove("hidden");
+      const pbEl = $("sol-add-payback");
+      if (sa.payback_years !== null) {
+        pbEl.textContent = `${fmtNum(sa.payback_years, 1)} ans`;
+        pbEl.className = `kpi-value mono ${sa.payback_years <= sa.lifespan_years ? "text-emerald" : "text-crimson"}`;
+      } else {
+        pbEl.textContent = "Non rentable";
+        pbEl.className = "kpi-value mono text-crimson";
+      }
+      $("sol-add-amort").textContent =
+        `+${fmtNum(sa.added_total_kwp, 1)} kWc · ${fmtEur(sa.purchase_price_eur)} (${fmtEurExact(sa.amortized_annual_cost_eur)}/an sur ${sa.lifespan_years} ans)`;
+
+      const savEl = $("sol-add-savings");
+      savEl.textContent = `${sa.annual_net_savings_eur >= 0 ? "+" : ""}${fmtEurExact(sa.annual_net_savings_eur)} / an`;
+      savEl.className = `kpi-value mono ${sa.annual_net_savings_eur > 0 ? "text-emerald" : "text-crimson"}`;
+      $("sol-add-savings-detail").textContent =
+        `Import évité : ${fmtEur(sa.annual_import_savings_eur)} · Revente OA : +${fmtEur(sa.annual_export_revenue_eur)}`;
+
+      $("sol-add-prod").textContent = `+${fmtNum(sa.added_prod_kwh, 0)} kWh/an`;
+      const lcoeTxt = sa.lcoe_eur_per_kwh !== null ? `${fmtNum(sa.lcoe_eur_per_kwh, 3)} €/kWh` : "—";
+      const profCls = sa.net_profit_over_lifespan_eur >= 0 ? "text-emerald" : "text-crimson";
+      $("sol-add-lcoe").innerHTML =
+        `LCOE <strong>${lcoeTxt}</strong> · Bilan ${sa.lifespan_years} ans : <strong class="${profCls}">${fmtSignedEur(sa.net_profit_over_lifespan_eur)}</strong>`;
+
+      $("sol-new-rates").textContent = sa.has_production_sensor
+        ? `${fmtNum(sa.new_self_consumption_rate_pct, 1)} % / ${fmtNum(sa.new_autoproduction_rate_pct, 1)} %`
+        : `${fmtNum(sa.added_prod_kwh > 0 ? (sa.added_self_consumed_kwh / sa.added_prod_kwh) * 100 : 0, 1)} % autoconso. ajout`;
+      $("sol-add-sc-split").textContent =
+        `Extension : ${fmtNum(sa.added_self_consumed_kwh, 0)} kWh autoconsommés · ${fmtNum(sa.added_export_kwh, 0)} kWh injectés`;
+    } else {
+      extKpis.classList.add("hidden");
+    }
+
+    // 3. Charts
+    renderSolarHourlyChart(sa);
+    renderSolarMonthlyChart(sa);
+
+    // 4. Orientation Duel table
+    const benchKwp = sa.added_total_kwp > 0.05 ? sa.added_total_kwp : 1.6;
+    const benchPrice = sa.purchase_price_eur > 0 ? sa.purchase_price_eur : 1800;
+    const modeLabels = {
+      oa_sell: `Revente OA (${fmtNum(sim.params.solar_export_price_eur, 3)} €/kWh)`,
+      virtual_battery: "Batterie virtuelle",
+      none: "Sans revente (CACSI)",
+    };
+    $("solar-duel-sub").textContent =
+      `Comparaison pour +${fmtNum(benchKwp, 1)} kWc · ${fmtEur(benchPrice)} · Inclinaison ${sa.tilt_deg}° · Offre ${shortName(sa.reference_tariff_name)} · ${modeLabels[sim.params.solar_mode] || sim.params.solar_mode}`;
+
+    $("solar-duel-tbody").innerHTML = sa.orientation_comparison
+      .map((sc, idx) => {
+        const isTop = idx === 0;
+        const pbStr = sc.payback_years !== null ? `${fmtNum(sc.payback_years, 1)} ans` : "—";
+        const pbCls =
+          sc.payback_years !== null && sc.payback_years <= sa.lifespan_years
+            ? "text-emerald"
+            : "text-crimson";
+        const profCls = sc.net_profit_lifespan_eur >= 0 ? "text-emerald" : "text-crimson";
+        const isActive =
+          sa.added_total_kwp > 0.05 &&
+          Math.abs(sa.added_south_kwp - sc.south_kwp) < 0.05 &&
+          Math.abs(sa.added_east_kwp - sc.east_kwp) < 0.05 &&
+          Math.abs(sa.added_west_kwp - sc.west_kwp) < 0.05;
+        return `
+          <tr class="${isTop ? "row-best" : ""}">
+            <td>
+              <strong>${escapeHtml(sc.label)}</strong>
+              ${isTop ? ' <span class="badge badge-best">Optimal</span>' : ""}
+              ${isActive ? ' <span class="badge badge-current">Actif</span>' : ""}
+            </td>
+            <td class="num">${fmtNum(sc.south_kwp, 1)} / ${fmtNum(sc.east_kwp, 1)} / ${fmtNum(sc.west_kwp, 1)}</td>
+            <td class="num">${fmtNum(sc.added_prod_kwh, 0)} kWh</td>
+            <td class="num text-emerald">${fmtNum(sc.added_self_consumed_kwh, 0)} kWh</td>
+            <td class="num"><strong>${fmtNum(sc.self_consumption_rate_pct, 1)} %</strong></td>
+            <td class="num">${fmtNum(sc.added_export_kwh, 0)} kWh</td>
+            <td class="num text-emerald"><strong>+${fmtEurExact(sc.annual_net_savings_eur)}</strong></td>
+            <td class="num ${pbCls}"><strong>${pbStr}</strong></td>
+            <td class="num ${profCls}"><strong>${fmtSignedEur(sc.net_profit_lifespan_eur)}</strong></td>
+            <td class="num">
+              <button type="button" class="btn-text sol-apply-duel-btn" data-s="${sc.south_kwp}" data-e="${sc.east_kwp}" data-w="${sc.west_kwp}">Appliquer</button>
+            </td>
+          </tr>
+        `;
+      })
+      .join("");
+  }
+
+  function renderSolarHourlyChart(sa) {
+    const container = $("chart-solar-hourly");
+    const pts = sa.hourly_curve;
+    if (!pts || !pts.length) return;
+
+    const hasAddedS = sa.added_south_kwp > 0.01;
+    const hasAddedE = sa.added_east_kwp > 0.01;
+    const hasAddedW = sa.added_west_kwp > 0.01;
+
+    $("solar-hourly-legend").innerHTML = `
+      <span class="legend-item"><span class="legend-swatch" style="background:#d97706"></span>${sa.has_production_sensor ? "Existant" : "Surplus existant"}</span>
+      ${hasAddedS ? '<span class="legend-item"><span class="legend-swatch" style="background:#f59e0b"></span>+Sud</span>' : ""}
+      ${hasAddedE ? '<span class="legend-item"><span class="legend-swatch" style="background:#0284c7"></span>+Est</span>' : ""}
+      ${hasAddedW ? '<span class="legend-item"><span class="legend-swatch" style="background:#7c3aed"></span>+Ouest</span>' : ""}
+      <span class="legend-item"><span class="legend-swatch" style="background:#141920"></span>Conso maison</span>
+    `;
+
+    const W = 520;
+    const H = 250;
+    const pad = { top: 18, right: 16, bottom: 32, left: 46 };
+    const plotW = W - pad.left - pad.right;
+    const plotH = H - pad.top - pad.bottom;
+
+    let maxVal = 0.5;
+    pts.forEach((p) => {
+      maxVal = Math.max(maxVal, p.total_prod_kwh, p.gross_load_kwh);
+    });
+    maxVal = Math.ceil(maxVal * 4) / 4;
+
+    const xSlot = (i) => pad.left + (i / 24) * plotW;
+    const slotW = plotW / 24;
+    const barW = Math.max(8, slotW * 0.72);
+    const yPos = (v) => pad.top + plotH - (v / maxVal) * plotH;
+
+    let svg = `<svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" role="img" aria-label="Courbe solaire 24 heures">`;
+
+    for (let t = 0; t <= 4; t++) {
+      const val = (maxVal * t) / 4;
+      const y = yPos(val);
+      svg += `<line x1="${pad.left}" y1="${y}" x2="${W - pad.right}" y2="${y}" stroke="#e4e4dc" />`;
+      svg += `<text x="${pad.left - 8}" y="${y + 4}" text-anchor="end" font-size="10.5" fill="#788291" font-family="JetBrains Mono, monospace">${fmtNum(val, 1)}</text>`;
+    }
+    svg += `<text x="12" y="${pad.top - 4}" font-size="10" fill="#788291">kWh/h</text>`;
+
+    const loadPts = [];
+    pts.forEach((p, idx) => {
+      const x = xSlot(idx) + (slotW - barW) / 2;
+      const cx = xSlot(idx) + slotW / 2;
+      loadPts.push(`${cx.toFixed(1)},${yPos(p.gross_load_kwh).toFixed(1)}`);
+
+      const tip = escapeAttr(
+        `<strong>${String(p.hour).padStart(2, "0")}h – ${String((p.hour + 1) % 24).padStart(2, "0")}h</strong><br>` +
+          `Existant : ${fmtNum(p.existing_prod_kwh, 2)} kWh<br>` +
+          (hasAddedS ? `+Sud : ${fmtNum(p.added_south_kwh, 2)} kWh<br>` : "") +
+          (hasAddedE ? `+Est : ${fmtNum(p.added_east_kwh, 2)} kWh<br>` : "") +
+          (hasAddedW ? `+Ouest : ${fmtNum(p.added_west_kwh, 2)} kWh<br>` : "") +
+          `Total solaire : <strong>${fmtNum(p.total_prod_kwh, 2)} kWh</strong><br>` +
+          `Conso maison : ${fmtNum(p.gross_load_kwh, 2)} kWh`
+      );
+
+      let cum = 0;
+      const stacks = [
+        { val: p.existing_prod_kwh, color: "#d97706" },
+        { val: p.added_south_kwh, color: "#f59e0b" },
+        { val: p.added_east_kwh, color: "#0284c7" },
+        { val: p.added_west_kwh, color: "#7c3aed" },
+      ];
+      stacks.forEach((seg) => {
+        if (seg.val <= 0.001) return;
+        const yTop = yPos(cum + seg.val);
+        const yBot = yPos(cum);
+        svg += `<rect x="${x.toFixed(1)}" y="${yTop.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(0.5, yBot - yTop).toFixed(1)}" fill="${seg.color}" rx="1.5" opacity="0.88" class="tip-target" data-tip="${tip}" />`;
+        cum += seg.val;
+      });
+
+      if (p.hour % 3 === 0) {
+        svg += `<text x="${cx.toFixed(1)}" y="${H - 8}" text-anchor="middle" font-size="10.5" fill="#788291">${String(p.hour).padStart(2, "0")}h</text>`;
+      }
+    });
+
+    // Gross load line overlay
+    svg += `<polyline fill="none" stroke="#141920" stroke-width="2.2" points="${loadPts.join(" ")}" />`;
+    pts.forEach((p, idx) => {
+      const cx = xSlot(idx) + slotW / 2;
+      const cy = yPos(p.gross_load_kwh);
+      const tip = escapeAttr(
+        `<strong>${String(p.hour).padStart(2, "0")}h</strong><br>Conso foyer : ${fmtNum(p.gross_load_kwh, 2)} kWh<br>Production solaire : ${fmtNum(p.total_prod_kwh, 2)} kWh`
+      );
+      svg += `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="2.6" fill="#141920" class="tip-target" data-tip="${tip}" />`;
+    });
+
+    svg += `</svg>`;
+    container.innerHTML = svg;
+    attachTooltip(container);
+  }
+
+  function renderSolarMonthlyChart(sa) {
+    const container = $("chart-solar-monthly");
+    const pts = sa.monthly_curve;
+    if (!pts || !pts.length) return;
+
+    const hasAdded = sa.added_total_kwp > 0.01;
+    $("solar-monthly-legend").innerHTML = `
+      <span class="legend-item"><span class="legend-swatch" style="background:#d97706"></span>Existant (kWh)</span>
+      ${hasAdded ? '<span class="legend-item"><span class="legend-swatch" style="background:#0d7a5f"></span>Extension ajoutée (kWh)</span>' : ""}
+      ${hasAdded ? '<span class="legend-item"><span class="legend-swatch" style="background:#141920"></span>Gain net mensuel (€)</span>' : ""}
+    `;
+
+    const W = 520;
+    const H = 250;
+    const pad = { top: 18, right: 44, bottom: 32, left: 48 };
+    const plotW = W - pad.left - pad.right;
+    const plotH = H - pad.top - pad.bottom;
+
+    const maxKwh = Math.max(100, ...pts.map((p) => p.existing_prod_kwh + p.added_prod_kwh)) * 1.12;
+    const maxEur = Math.max(10, ...pts.map((p) => p.added_net_savings_eur)) * 1.18;
+
+    const slotW = plotW / pts.length;
+    const barW = Math.max(12, Math.min(28, slotW * 0.62));
+    const yKwh = (v) => pad.top + plotH - (v / maxKwh) * plotH;
+    const yEur = (v) => pad.top + plotH - (Math.max(0, v) / maxEur) * plotH;
+
+    let svg = `<svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" role="img" aria-label="Production solaire mensuelle">`;
+
+    for (let t = 0; t <= 4; t++) {
+      const vK = (maxKwh * t) / 4;
+      const y = yKwh(vK);
+      svg += `<line x1="${pad.left}" y1="${y}" x2="${W - pad.right}" y2="${y}" stroke="#e4e4dc" />`;
+      svg += `<text x="${pad.left - 8}" y="${y + 4}" text-anchor="end" font-size="10" fill="#788291" font-family="JetBrains Mono, monospace">${Math.round(vK)}</text>`;
+      if (hasAdded) {
+        const vE = (maxEur * t) / 4;
+        svg += `<text x="${W - pad.right + 6}" y="${y + 4}" text-anchor="start" font-size="10" fill="#141920" font-family="JetBrains Mono, monospace">${Math.round(vE)}€</text>`;
+      }
+    }
+    svg += `<text x="8" y="${pad.top - 4}" font-size="10" fill="#788291">kWh</text>`;
+
+    const eurPts = [];
+    pts.forEach((p, idx) => {
+      const cx = pad.left + idx * slotW + slotW / 2;
+      const x = cx - barW / 2;
+      eurPts.push(`${cx.toFixed(1)},${yEur(p.added_net_savings_eur).toFixed(1)}`);
+
+      const tip = escapeAttr(
+        `<strong>${formatMonth(p.month)}</strong><br>` +
+          `Existant : ${fmtNum(p.existing_prod_kwh, 0)} kWh<br>` +
+          (hasAdded ? `Extension : +${fmtNum(p.added_prod_kwh, 0)} kWh<br>` : "") +
+          `Autoconsommé : ${fmtNum(p.self_consumed_kwh, 0)} kWh · Injecté : ${fmtNum(p.exported_kwh, 0)} kWh` +
+          (hasAdded ? `<br>Gain extension : <strong>+${fmtEurExact(p.added_net_savings_eur)}</strong>` : "")
+      );
+
+      // Existing bar
+      const yExTop = yKwh(p.existing_prod_kwh);
+      const hEx = pad.top + plotH - yExTop;
+      if (hEx > 0.5) {
+        svg += `<rect x="${x.toFixed(1)}" y="${yExTop.toFixed(1)}" width="${barW.toFixed(1)}" height="${hEx.toFixed(1)}" fill="#d97706" rx="2" opacity="0.82" class="tip-target" data-tip="${tip}" />`;
+      }
+      // Added bar stacked on top
+      if (p.added_prod_kwh > 0.1) {
+        const yAddTop = yKwh(p.existing_prod_kwh + p.added_prod_kwh);
+        const hAdd = yExTop - yAddTop;
+        svg += `<rect x="${x.toFixed(1)}" y="${yAddTop.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1, hAdd).toFixed(1)}" fill="#0d7a5f" rx="2" opacity="0.9" class="tip-target" data-tip="${tip}" />`;
+      }
+
+      svg += `<text x="${cx.toFixed(1)}" y="${H - 8}" text-anchor="middle" font-size="10.5" fill="#788291">${formatMonthShort(p.month)}</text>`;
+    });
+
+    if (hasAdded) {
+      svg += `<polyline fill="none" stroke="#141920" stroke-width="2" points="${eurPts.join(" ")}" />`;
+      pts.forEach((p, idx) => {
+        const cx = pad.left + idx * slotW + slotW / 2;
+        const cy = yEur(p.added_net_savings_eur);
+        const tip = escapeAttr(`<strong>${formatMonth(p.month)}</strong><br>Gain net extension : +${fmtEurExact(p.added_net_savings_eur)}`);
+        svg += `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="3" fill="#141920" class="tip-target" data-tip="${tip}" />`;
+      });
+    }
+
+    svg += `</svg>`;
+    container.innerHTML = svg;
+    attachTooltip(container);
+  }
+
+  /* ------------------ Tab 3: Battery & Amortization ------------------ */
   function renderBatteryTab(sim) {
     const bat = sim.battery_analysis;
     const emptyEl = $("battery-empty-state");
@@ -1011,6 +1338,7 @@
   const ENERGY_SELECT_SPECS = [
     { id: "cfg-import", cfgKey: "grid_import_entity", placeholder: "-- Sélectionner un capteur énergie --" },
     { id: "cfg-export", cfgKey: "grid_export_entity", placeholder: "-- Aucun (désactivé) --" },
+    { id: "cfg-solar-prod", cfgKey: "solar_production_entity", placeholder: "-- Aucun (injection seule) --" },
     { id: "cfg-ev", cfgKey: "ev_entity", placeholder: "-- Aucun (désactivé) --" },
     { id: "cfg-heating", cfgKey: "heating_entity", placeholder: "-- Aucun (désactivé) --" },
     { id: "cfg-freezer", cfgKey: "freezer_entity", placeholder: "-- Aucun (désactivé) --" },
@@ -1139,6 +1467,7 @@
     $("cfg-ha-token").value = cfg.ha_token || "";
     state.selectedEntities["cfg-import"] = cfg.grid_import_entity || "";
     state.selectedEntities["cfg-export"] = cfg.grid_export_entity || "";
+    state.selectedEntities["cfg-solar-prod"] = cfg.solar_production_entity || "";
     state.selectedEntities["cfg-ev"] = cfg.ev_entity || "";
     state.selectedEntities["cfg-heating"] = cfg.heating_entity || "";
     state.selectedEntities["cfg-freezer"] = cfg.freezer_entity || "";
@@ -1173,6 +1502,7 @@
       ha_token: $("cfg-ha-token").value.trim(),
       grid_import_entity: $("cfg-import").value.trim(),
       grid_export_entity: $("cfg-export").value.trim(),
+      solar_production_entity: $("cfg-solar-prod").value.trim(),
       ev_entity: $("cfg-ev").value.trim(),
       heating_entity: $("cfg-heating").value.trim(),
       freezer_entity: $("cfg-freezer").value.trim(),
@@ -1211,6 +1541,13 @@
       "inp-battery-price",
       "inp-battery-life",
       "inp-battery-arb",
+      "inp-sol-south",
+      "inp-sol-east",
+      "inp-sol-west",
+      "inp-sol-price",
+      "inp-sol-tilt",
+      "inp-sol-life",
+      "inp-sol-lat",
     ];
     reactiveIds.forEach((id) => {
       $(id).addEventListener("input", scheduleSimulate);
@@ -1218,6 +1555,9 @@
     });
 
     $("btn-goto-battery").addEventListener("click", () => switchTab("battery"));
+    $("btn-goto-solar").addEventListener("click", () => switchTab("solar"));
+    $("btn-goto-solar-cta").addEventListener("click", () => switchTab("solar"));
+    $("btn-solar-setup-sensor").addEventListener("click", () => switchTab("settings"));
     $("btn-banner-setup").addEventListener("click", () => switchTab("settings"));
 
     // Keep selected entity IDs tracked across live search filtering
@@ -1238,6 +1578,25 @@
       });
     });
 
+    document.querySelectorAll(".sol-preset-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        $("inp-sol-south").value = btn.dataset.s;
+        $("inp-sol-east").value = btn.dataset.e;
+        $("inp-sol-west").value = btn.dataset.w;
+        if (btn.dataset.price) $("inp-sol-price").value = btn.dataset.price;
+        scheduleSimulate();
+      });
+    });
+
+    $("solar-duel-tbody").addEventListener("click", (e) => {
+      const btn = e.target.closest(".sol-apply-duel-btn");
+      if (!btn) return;
+      $("inp-sol-south").value = btn.dataset.s;
+      $("inp-sol-east").value = btn.dataset.e;
+      $("inp-sol-west").value = btn.dataset.w;
+      scheduleSimulate();
+    });
+
     $("btn-reset-whatif").addEventListener("click", () => {
       $("inp-ev-hc").value = "0";
       $("inp-ev-solar").value = "0";
@@ -1249,6 +1608,13 @@
       $("inp-battery-arb").checked = false;
       $("sel-solar-mode").value = "oa_sell";
       $("inp-oa-price").value = "0.10";
+      $("inp-sol-south").value = "0";
+      $("inp-sol-east").value = "0";
+      $("inp-sol-west").value = "0";
+      $("inp-sol-price").value = "1800";
+      $("inp-sol-tilt").value = "30";
+      $("inp-sol-life").value = "25";
+      $("inp-sol-lat").value = "46.5";
       scheduleSimulate();
     });
 

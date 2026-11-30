@@ -268,6 +268,7 @@ def merge_enedis_with_ha_submeters(
         merged.append(
             rec.model_copy(
                 update={
+                    "solar_production_kwh": round(ha_rec.solar_production_kwh / divisor, 4),
                     "ev_kwh": round(ha_rec.ev_kwh / divisor, 4),
                     "heating_kwh": round(ha_rec.heating_kwh / divisor, 4),
                     "freezer_kwh": round(ha_rec.freezer_kwh / divisor, 4),

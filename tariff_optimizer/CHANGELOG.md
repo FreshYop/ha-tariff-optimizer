@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.0
+- **Onglet Production Solaire & Simulateur d'Extension PV** : constat de votre installation existante (production brute, autoconsommation directe %, autoproduction %, économie annuelle) grâce au nouveau capteur optionnel `solar_production_entity` (sélectionnable via liste déroulante filtrée).
+- **Simulation d'ajout de panneaux par orientation (+Sud, +Est, +Ouest)** : calibrée heure par heure sur votre historique météo réel, couplée au comparateur de tarifs, à la charge solaire VE et à la simulation de batterie.
+- **Calcul d'amortissement & rentabilité PV** : gain net annuel (import évité + revente OA), temps de retour sur investissement (ROI), coût du kWh produit (LCOE) et gain net sur 25 ans.
+- **Duel automatique des orientations** à puissance et prix identiques (`100 % Sud` vs `50 % Est / 50 % Ouest` vs `100 % Est` vs `100 % Ouest` vs `50 % Sud / 25 % Est / 25 % Ouest`) + courbe solaire 24 h empilée face à votre courbe de charge.
+
 ## 1.1.0
 - **Sélecteurs d'entités filtrés dans l'interface Web (Ingress)** : listes déroulantes automatiques ne proposant que les capteurs Home Assistant compatibles (énergie `kWh`/`Wh` avec `state_class: total_increasing`/`total`, et puissance `W`/`kW`/`VA` avec `state_class: measurement`), avec barre de recherche en direct et chargement automatique au démarrage.
 - **Traductions FR/EN** de l'onglet Configuration Home Assistant (`translations/fr.yaml` & `en.yaml`) et champs d'entités rendus optionnels dans `config.yaml` (tout se sélectionne directement dans l'interface Web).

@@ -481,6 +481,93 @@ def test_classify_compatible_entities_filters_strictly():
     assert power[0]["lts_compatible"] is True
 
 
+def test_solar_physics_orientation_peaks_and_french_yields():
+    from app.solar import DEFAULT_CLEARNESS_INDEX, synthesize_added_solar_kwh
+
+    start = datetime(2025, 1, 1, 0, 0)
+    records = [
+        HourlyRecord(timestamp=start + timedelta(hours=i), grid_import_kwh=0.5)
+        for i in range(365 * 24)
+    ]
+    clearness = [DEFAULT_CLEARNESS_INDEX] * len(records)
+    south, east, west = synthesize_added_solar_kwh(
+        records, clearness, south_kwp=1.0, east_kwp=1.0, west_kwp=1.0, tilt_deg=30.0, latitude_deg=46.5
+    )
+
+    # Realistic metropolitan France PVGIS yields (kWh/kWp/yr)
+    assert 1100.0 <= sum(south) <= 1350.0
+    assert 820.0 <= sum(east) <= 1080.0
+    assert 820.0 <= sum(west) <= 1080.0
+    assert abs(sum(east) - sum(west)) < 5.0
+    assert sum(south) > sum(east)
+
+    # Peak hour ordering in June: East (morning) < South (solar noon) < West (afternoon)
+    june_by_hour = {h: [0.0, 0.0, 0.0] for h in range(24)}
+    for rec, s_v, e_v, w_v in zip(records, south, east, west):
+        if rec.timestamp.month == 6:
+            june_by_hour[rec.timestamp.hour][0] += s_v
+            june_by_hour[rec.timestamp.hour][1] += e_v
+            june_by_hour[rec.timestamp.hour][2] += w_v
+    east_peak = max(june_by_hour, key=lambda h: june_by_hour[h][1])
+    south_peak = max(june_by_hour, key=lambda h: june_by_hour[h][0])
+    west_peak = max(june_by_hour, key=lambda h: june_by_hour[h][2])
+    assert east_peak < south_peak < west_peak
+
+
+def test_solar_extension_reduces_bill_and_computes_orientation_duel():
+    tariffs = _default_tariffs()
+    records = generate_realistic_demo_dataset(days=90, seed=7)
+
+    base_sim = run_simulation(records, tariffs, WhatIfParams(solar_mode="none"))
+    ext_sim = run_simulation(
+        records,
+        tariffs,
+        WhatIfParams(
+            solar_mode="none",
+            solar_add_east_kwp=0.8,
+            solar_add_west_kwp=0.8,
+            solar_add_price_eur=1800.0,
+            solar_add_tilt_deg=30,
+            solar_add_lifespan_years=25,
+        ),
+    )
+
+    sa = ext_sim.solar_analysis
+    assert sa is not None
+    assert sa.has_production_sensor is True
+    assert sa.existing_prod_kwh > 0
+    assert 0 < sa.existing_self_consumption_rate_pct <= 100
+    assert sa.added_total_kwp == 1.6
+    assert sa.added_prod_kwh > 500
+    assert sa.added_self_consumed_kwh > 0
+    assert sa.annual_net_savings_eur > 0
+    assert sa.payback_years is not None and sa.payback_years > 0
+    assert sa.lcoe_eur_per_kwh is not None and 0.01 < sa.lcoe_eur_per_kwh < 0.25
+    assert len(sa.hourly_curve) == 24
+    assert len(sa.monthly_curve) >= 3
+    assert len(sa.orientation_comparison) == 5
+    # Orientation duel must be sorted by annual_net_savings_eur descending
+    savings_order = [s.annual_net_savings_eur for s in sa.orientation_comparison]
+    assert savings_order == sorted(savings_order, reverse=True)
+
+    # Bill on best tariff strictly decreased with added panels
+    base_best = next(t for t in base_sim.tariffs if t.tariff_id == base_sim.best_tariff_id)
+    ext_same = next(t for t in ext_sim.tariffs if t.tariff_id == base_sim.best_tariff_id)
+    assert ext_same.net_total_eur < base_best.net_total_eur
+
+    # Export-only fallback (no solar_production_kwh sensor) still works cleanly
+    export_only_records = [r.model_copy(update={"solar_production_kwh": 0.0}) for r in records]
+    fallback_sim = run_simulation(
+        export_only_records,
+        tariffs,
+        WhatIfParams(solar_add_south_kwp=0.8, solar_add_price_eur=900.0),
+    )
+    assert fallback_sim.solar_analysis is not None
+    assert fallback_sim.solar_analysis.has_production_sensor is False
+    assert fallback_sim.solar_analysis.added_prod_kwh > 0
+    assert len(fallback_sim.solar_analysis.orientation_comparison) == 5
+
+
 def test_fastapi_endpoints_end_to_end():
     client = TestClient(app)
     r_status = client.get("/api/status")
@@ -503,6 +590,9 @@ def test_fastapi_endpoints_end_to_end():
             "battery_price_eur": 4800,
             "battery_lifespan_years": 12,
             "battery_grid_arbitrage": True,
+            "solar_add_east_kwp": 0.8,
+            "solar_add_west_kwp": 0.8,
+            "solar_add_price_eur": 1800,
         },
     )
     assert r_sim.status_code == 200
@@ -514,10 +604,15 @@ def test_fastapi_endpoints_end_to_end():
     assert payload["battery_analysis"] is not None
     assert len(payload["battery_analysis"]["hourly_profile"]) == 24
     assert len(payload["battery_analysis"]["daily_usage"]) >= 365
+    assert payload["solar_analysis"] is not None
+    assert payload["solar_analysis"]["added_total_kwp"] == 1.6
+    assert len(payload["solar_analysis"]["hourly_curve"]) == 24
+    assert len(payload["solar_analysis"]["orientation_comparison"]) == 5
     assert payload["anomaly_analysis"] is not None
     assert payload["anomaly_analysis"]["baseload_drift_detected"] is True
     assert any(
         a["appliance_key"] == "freezer"
         for a in payload["anomaly_analysis"]["appliance_anomalies"]
     )
+
 

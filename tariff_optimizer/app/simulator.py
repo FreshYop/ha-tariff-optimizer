@@ -21,12 +21,17 @@ from app.models import (
     HourlyRecord,
     KvaTierAnalysis,
     SimulationResponse,
+    SolarHourlyCurvePoint,
+    SolarMonthlyCurvePoint,
+    SolarOrientationScenario,
+    SolarProductionAnalysis,
     SolarSummary,
     TariffDefinition,
     TariffResult,
     TempoColor,
     WhatIfParams,
 )
+from app.solar import extract_weather_calibration, synthesize_added_solar_kwh
 
 KVA_TIERS = [6, 9, 12, 15]
 
@@ -48,6 +53,7 @@ class _WorkingHour:
     freezer: float
     other: float
     peak_power_kw: float
+    solar_production: float = 0.0
 
 
 @dataclass
@@ -191,16 +197,59 @@ def _prepare_working_hours(records: List[HourlyRecord]) -> List[_WorkingHour]:
                 freezer=max(0.0, r.freezer_kwh),
                 other=other,
                 peak_power_kw=max(0.0, peak_kw),
+                solar_production=max(0.0, r.solar_production_kwh),
             )
         )
     return working
+
+
+def _apply_added_solar_to_hours(
+    hours: List[_WorkingHour],
+    added_kwh: List[float],
+) -> Tuple[List[_WorkingHour], float, float]:
+    """
+    Applies additional PV production interval-by-interval before EV/battery/tariff dispatch.
+    Extra PV first offsets simultaneous household grid_import (direct self-consumption);
+    any remaining surplus increases grid_export.
+    Returns (updated_hours, direct_self_consumed_kwh, direct_export_kwh).
+    """
+    updated: List[_WorkingHour] = []
+    direct_self_total = 0.0
+    direct_exp_total = 0.0
+    for h, extra_raw in zip(hours, added_kwh):
+        extra = max(0.0, extra_raw)
+        direct_self = min(h.grid_import, extra)
+        extra_exp = extra - direct_self
+        direct_self_total += direct_self
+        direct_exp_total += extra_exp
+        updated.append(
+            _WorkingHour(
+                timestamp=h.timestamp,
+                day_key=h.day_key,
+                month_key=h.month_key,
+                hour=h.hour,
+                minute=h.minute,
+                weekday=h.weekday,
+                step_minutes=h.step_minutes,
+                tempo_color=h.tempo_color,
+                grid_import=h.grid_import - direct_self,
+                grid_export=h.grid_export + extra_exp,
+                ev=h.ev,
+                heating=h.heating,
+                freezer=h.freezer,
+                other=h.other,
+                peak_power_kw=h.peak_power_kw,
+                solar_production=h.solar_production + extra,
+            )
+        )
+    return updated, direct_self_total, direct_exp_total
 
 
 def _apply_what_if_for_tariff(
     base_hours: List[_WorkingHour],
     tariff: TariffDefinition,
     params: WhatIfParams,
-) -> Tuple[List[_WorkingHour], float, float]:
+) -> Tuple[List[_WorkingHour], float, float, List[_BatteryHourTrace]]:
     """
     Applies physically conservative What-If adjustments for a specific tariff:
       1. EV charging redirected onto same-day solar export surplus
@@ -208,7 +257,7 @@ def _apply_what_if_for_tariff(
       3. Heating curtailment during Tempo Red HP / Zen Flex peak HP hours
       4. Flexible generic HP load shifted to HC windows
       5. Physical home battery dispatch (charge from surplus, discharge to cover import)
-    Returns (transformed_hours, ev_solar_charged_kwh, battery_self_consumed_kwh).
+    Returns (transformed_hours, ev_solar_charged_kwh, battery_self_consumed_kwh, battery_trace).
     """
     hours = [
         _WorkingHour(
@@ -227,6 +276,7 @@ def _apply_what_if_for_tariff(
             freezer=h.freezer,
             other=h.other,
             peak_power_kw=h.peak_power_kw,
+            solar_production=h.solar_production,
         )
         for h in base_hours
     ]
@@ -703,12 +753,45 @@ def run_simulation(
     if not records:
         raise ValueError("Jeu de données vide : impossible de lancer la simulation.")
 
-    base_hours = _prepare_working_hours(records)
-    unique_days = sorted({h.day_key for h in base_hours})
+    raw_base_hours = _prepare_working_hours(records)
+    unique_days = sorted({h.day_key for h in raw_base_hours})
     days_count = max(1, len(unique_days))
-    months = sorted({h.month_key for h in base_hours})
-    step_minutes = min(h.step_minutes for h in base_hours)
-    total_hours_equiv = int(round(sum(h.step_minutes / 60.0 for h in base_hours)))
+    months = sorted({h.month_key for h in raw_base_hours})
+    step_minutes = min(h.step_minutes for h in raw_base_hours)
+    total_hours_equiv = int(round(sum(h.step_minutes / 60.0 for h in raw_base_hours)))
+
+    # Calibrate local weather clearness and precompute unit 1 kWp South/East/West PV curves once
+    clearness_factors, estimated_existing_kwp, has_prod_sensor = extract_weather_calibration(
+        records,
+        latitude_deg=params.solar_latitude,
+        tilt_deg=float(params.solar_add_tilt_deg),
+    )
+    unit_south, unit_east, unit_west = synthesize_added_solar_kwh(
+        records=records,
+        clearness_factors=clearness_factors,
+        south_kwp=1.0,
+        east_kwp=1.0,
+        west_kwp=1.0,
+        tilt_deg=float(params.solar_add_tilt_deg),
+        latitude_deg=params.solar_latitude,
+    )
+
+    added_total_kwp = (
+        params.solar_add_south_kwp + params.solar_add_east_kwp + params.solar_add_west_kwp
+    )
+    if added_total_kwp > 1e-6:
+        added_south = [v * params.solar_add_south_kwp for v in unit_south]
+        added_east = [v * params.solar_add_east_kwp for v in unit_east]
+        added_west = [v * params.solar_add_west_kwp for v in unit_west]
+        added_total_series = [s + e + w for s, e, w in zip(added_south, added_east, added_west)]
+        base_hours, _, _ = _apply_added_solar_to_hours(raw_base_hours, added_total_series)
+    else:
+        n_rec = len(records)
+        added_south = [0.0] * n_rec
+        added_east = [0.0] * n_rec
+        added_west = [0.0] * n_rec
+        added_total_series = [0.0] * n_rec
+        base_hours = raw_base_hours
 
     # Count Tempo days across calendar days
     day_color_map: Dict[str, TempoColor] = {}
@@ -722,11 +805,12 @@ def run_simulation(
         step_minutes=step_minutes,
         start_date=unique_days[0],
         end_date=unique_days[-1],
-        total_import_kwh=round(sum(h.grid_import for h in base_hours), 1),
-        total_export_kwh=round(sum(h.grid_export for h in base_hours), 1),
-        total_ev_kwh=round(sum(h.ev for h in base_hours), 1),
-        total_heating_kwh=round(sum(h.heating for h in base_hours), 1),
-        total_freezer_kwh=round(sum(h.freezer for h in base_hours), 1),
+        total_import_kwh=round(sum(h.grid_import for h in raw_base_hours), 1),
+        total_export_kwh=round(sum(h.grid_export for h in raw_base_hours), 1),
+        total_solar_prod_kwh=round(sum(h.solar_production for h in raw_base_hours), 1),
+        total_ev_kwh=round(sum(h.ev for h in raw_base_hours), 1),
+        total_heating_kwh=round(sum(h.heating for h in raw_base_hours), 1),
+        total_freezer_kwh=round(sum(h.freezer for h in raw_base_hours), 1),
         tempo_days_blue=sum(1 for c in day_color_map.values() if c == "BLUE"),
         tempo_days_white=sum(1 for c in day_color_map.values() if c == "WHITE"),
         tempo_days_red=sum(1 for c in day_color_map.values() if c == "RED"),
@@ -839,8 +923,8 @@ def run_simulation(
     # Solar summary from the best tariff's simulation
     best_solar = solar_metrics_by_tariff[best.tariff_id]
     solar_summary = SolarSummary(
-        total_import_kwh=dataset_summary.total_import_kwh,
-        total_export_kwh=dataset_summary.total_export_kwh,
+        total_import_kwh=round(sum(h.grid_import for h in base_hours), 1),
+        total_export_kwh=round(sum(h.grid_export for h in base_hours), 1),
         battery_self_consumed_kwh=round(best_solar["battery_self_consumed_kwh"], 1),
         ev_solar_charged_kwh=round(best_solar["ev_solar_charged_kwh"], 1),
         virtual_battery_stored_kwh=round(best_solar["virtual_battery_stored_kwh"], 1),
@@ -864,6 +948,27 @@ def run_simulation(
             day_color_map=day_color_map,
         )
 
+    # Existing solar telemetry + solar panel extension & orientation duel analysis
+    best_tariff_def = next(t for t in tariffs if t.id == best.tariff_id)
+    solar_analysis = _compute_solar_analysis(
+        raw_base_hours=raw_base_hours,
+        working_hours=base_hours,
+        ref_tariff=best_tariff_def,
+        reference_result=best,
+        ref_solar_metrics=best_solar,
+        params=params,
+        days_count=days_count,
+        months=months,
+        has_prod_sensor=has_prod_sensor,
+        estimated_existing_kwp=estimated_existing_kwp,
+        added_south=added_south,
+        added_east=added_east,
+        added_west=added_west,
+        unit_south=unit_south,
+        unit_east=unit_east,
+        unit_west=unit_west,
+    )
+
     # Nocturnal baseload drift & per-appliance anomaly detection
     anomaly_analysis = analyze_anomalies(records, avg_kwh_price_eur=best.avg_kwh_price_eur or 0.20)
 
@@ -882,6 +987,7 @@ def run_simulation(
         top_expensive_days=top_expensive_days,
         battery_analysis=battery_analysis,
         anomaly_analysis=anomaly_analysis,
+        solar_analysis=solar_analysis,
     )
 
 
@@ -1076,3 +1182,320 @@ def _compute_battery_analysis(
         daily_usage=daily_usage,
         roi_by_tariff=roi_by_tariff,
     )
+
+
+def _compute_solar_analysis(
+    raw_base_hours: List[_WorkingHour],
+    working_hours: List[_WorkingHour],
+    ref_tariff: TariffDefinition,
+    reference_result: TariffResult,
+    ref_solar_metrics: Dict[str, float],
+    params: WhatIfParams,
+    days_count: int,
+    months: List[str],
+    has_prod_sensor: bool,
+    estimated_existing_kwp: float,
+    added_south: List[float],
+    added_east: List[float],
+    added_west: List[float],
+    unit_south: List[float],
+    unit_east: List[float],
+    unit_west: List[float],
+) -> SolarProductionAnalysis:
+    """
+    Computes:
+      1. Existing PV installation performance (production, self-consumption, autoproduction, € savings)
+      2. Simulated solar panel extension impact (marginal self-consumption, export, € savings, ROI, LCOE)
+      3. 24-hour average solar curve (existing + South/East/West added vs gross household load)
+      4. 12-month production & net savings breakdown
+      5. Orientation duel at equal added kWp & purchase cost (Sud vs Est/Ouest vs Est vs Ouest vs Mix)
+    """
+    annual_scale = 365.0 / max(1, days_count)
+    added_total_kwp = round(
+        params.solar_add_south_kwp + params.solar_add_east_kwp + params.solar_add_west_kwp, 2
+    )
+    price = params.solar_add_price_eur
+    lifespan = params.solar_add_lifespan_years
+
+    # 1. Existing solar installation telemetry (from raw observed hours)
+    existing_export_kwh = sum(h.grid_export for h in raw_base_hours)
+    if has_prod_sensor:
+        existing_prod_kwh = sum(h.solar_production for h in raw_base_hours)
+        existing_self_consumed_kwh = sum(
+            max(0.0, h.solar_production - h.grid_export) for h in raw_base_hours
+        )
+        gross_load_kwh = sum(
+            h.grid_import + max(0.0, h.solar_production - h.grid_export) for h in raw_base_hours
+        )
+    else:
+        existing_prod_kwh = existing_export_kwh
+        existing_self_consumed_kwh = 0.0
+        gross_load_kwh = sum(h.grid_import for h in raw_base_hours)
+
+    existing_sc_pct = (
+        (existing_self_consumed_kwh / existing_prod_kwh * 100.0) if existing_prod_kwh > 1e-6 else 0.0
+    )
+    existing_auto_pct = (
+        (existing_self_consumed_kwh / gross_load_kwh * 100.0) if gross_load_kwh > 1e-6 else 0.0
+    )
+
+    existing_avoided_eur = 0.0
+    existing_export_rev_eur = 0.0
+    for h in raw_base_hours:
+        rate, _ = get_hourly_rate(ref_tariff, h.hour, h.weekday, h.tempo_color, h.minute)
+        if has_prod_sensor:
+            direct_sc = max(0.0, h.solar_production - h.grid_export)
+            existing_avoided_eur += direct_sc * rate
+        if params.solar_mode == "oa_sell":
+            existing_export_rev_eur += h.grid_export * params.solar_export_price_eur
+        elif params.solar_mode == "virtual_battery":
+            existing_export_rev_eur += h.grid_export * max(0.0, rate - params.virtual_battery_turpe_eur)
+    existing_annual_savings_eur = (existing_avoided_eur + existing_export_rev_eur) * annual_scale
+
+    # 2. Baseline without added panels on the exact same reference tariff & What-If params
+    if added_total_kwp > 1e-6:
+        no_add_res, _, no_add_solar_m, _ = _simulate_single_tariff(
+            raw_base_hours, ref_tariff, params, days_count
+        )
+    else:
+        no_add_res = reference_result
+        no_add_solar_m = ref_solar_metrics
+
+    def _marginal_export(with_m: Dict[str, float], base_m: Dict[str, float], prod: float) -> float:
+        if params.solar_mode == "virtual_battery":
+            base_net_unconsumed = max(
+                0.0, base_m["virtual_battery_stored_kwh"] - base_m["virtual_battery_drawn_kwh"]
+            )
+            with_net_unconsumed = max(
+                0.0, with_m["virtual_battery_stored_kwh"] - with_m["virtual_battery_drawn_kwh"]
+            )
+            return max(0.0, min(prod, with_net_unconsumed - base_net_unconsumed))
+        return max(
+            0.0, min(prod, with_m["export_remaining_kwh"] - base_m["export_remaining_kwh"])
+        )
+
+    added_total_series = [s + e + w for s, e, w in zip(added_south, added_east, added_west)]
+    added_prod_kwh = sum(added_total_series)
+
+    if added_total_kwp > 1e-6 and added_prod_kwh > 1e-6:
+        added_export_kwh = _marginal_export(ref_solar_metrics, no_add_solar_m, added_prod_kwh)
+        added_self_consumed_kwh = max(0.0, added_prod_kwh - added_export_kwh)
+
+        annual_import_savings = (no_add_res.energy_cost_eur - reference_result.energy_cost_eur) * annual_scale
+        annual_export_revenue = (
+            reference_result.solar_revenue_eur - no_add_res.solar_revenue_eur
+        ) * annual_scale
+        annual_net_savings = (no_add_res.net_total_eur - reference_result.net_total_eur) * annual_scale
+        amortized_annual_cost = price / lifespan
+        payback = (
+            round(price / annual_net_savings, 1)
+            if (price > 0 and annual_net_savings > 1.0)
+            else (0.0 if price == 0 else None)
+        )
+        lifetime_prod_kwh = added_prod_kwh * annual_scale * lifespan
+        lcoe = (
+            round(price / lifetime_prod_kwh, 4)
+            if (price > 0 and lifetime_prod_kwh > 1.0)
+            else (0.0 if price == 0 else None)
+        )
+        net_profit_life = annual_net_savings * lifespan - price
+    else:
+        added_export_kwh = 0.0
+        added_self_consumed_kwh = 0.0
+        annual_import_savings = 0.0
+        annual_export_revenue = 0.0
+        annual_net_savings = 0.0
+        amortized_annual_cost = round(price / lifespan, 2) if price > 0 else 0.0
+        payback = None
+        lcoe = None
+        net_profit_life = 0.0
+
+    new_total_prod_kwh = existing_prod_kwh + added_prod_kwh
+    total_self_consumed = existing_self_consumed_kwh + added_self_consumed_kwh
+    new_sc_pct = (
+        (total_self_consumed / new_total_prod_kwh * 100.0) if new_total_prod_kwh > 1e-6 else 0.0
+    )
+    new_auto_pct = (
+        (total_self_consumed / gross_load_kwh * 100.0) if gross_load_kwh > 1e-6 else 0.0
+    )
+
+    # 3. 24-hour average solar curve (aggregated per day+hour for 30-min compatibility)
+    dh_solar: Dict[Tuple[str, int], Dict[str, float]] = defaultdict(
+        lambda: {"ex": 0.0, "s": 0.0, "e": 0.0, "w": 0.0, "load": 0.0}
+    )
+    for h_raw, s_v, e_v, w_v in zip(raw_base_hours, added_south, added_east, added_west):
+        b = dh_solar[(h_raw.day_key, h_raw.hour)]
+        ex_val = h_raw.solar_production if has_prod_sensor else h_raw.grid_export
+        direct_ex_sc = max(0.0, h_raw.solar_production - h_raw.grid_export) if has_prod_sensor else 0.0
+        b["ex"] += ex_val
+        b["s"] += s_v
+        b["e"] += e_v
+        b["w"] += w_v
+        b["load"] += h_raw.grid_import + direct_ex_sc
+
+    by_hr: Dict[int, List[Dict[str, float]]] = defaultdict(list)
+    for (_, hr), vals in dh_solar.items():
+        by_hr[hr].append(vals)
+
+    hourly_curve: List[SolarHourlyCurvePoint] = []
+    for hr in range(24):
+        pts = by_hr.get(hr, [])
+        n = max(1, len(pts))
+        ex_avg = sum(p["ex"] for p in pts) / n
+        s_avg = sum(p["s"] for p in pts) / n
+        e_avg = sum(p["e"] for p in pts) / n
+        w_avg = sum(p["w"] for p in pts) / n
+        load_avg = sum(p["load"] for p in pts) / n
+        hourly_curve.append(
+            SolarHourlyCurvePoint(
+                hour=hr,
+                existing_prod_kwh=round(ex_avg, 3),
+                added_south_kwh=round(s_avg, 3),
+                added_east_kwh=round(e_avg, 3),
+                added_west_kwh=round(w_avg, 3),
+                total_prod_kwh=round(ex_avg + s_avg + e_avg + w_avg, 3),
+                gross_load_kwh=round(load_avg, 3),
+            )
+        )
+
+    # 4. 12-month production & net savings curve
+    m_existing: Dict[str, float] = defaultdict(float)
+    m_added: Dict[str, float] = defaultdict(float)
+    m_self: Dict[str, float] = defaultdict(float)
+    m_exp: Dict[str, float] = defaultdict(float)
+
+    for h_raw, h_work, add_v in zip(raw_base_hours, working_hours, added_total_series):
+        mk = h_raw.month_key
+        ex_val = h_raw.solar_production if has_prod_sensor else h_raw.grid_export
+        m_existing[mk] += ex_val
+        m_added[mk] += add_v
+        tot_pv_slot = ex_val + add_v
+        m_exp[mk] += h_work.grid_export
+        m_self[mk] += max(0.0, tot_pv_slot - h_work.grid_export)
+
+    monthly_curve: List[SolarMonthlyCurvePoint] = []
+    for mk in months:
+        m_sav = (
+            no_add_res.monthly_totals.get(mk, 0.0) - reference_result.monthly_totals.get(mk, 0.0)
+            if added_total_kwp > 1e-6
+            else 0.0
+        )
+        monthly_curve.append(
+            SolarMonthlyCurvePoint(
+                month=mk,
+                existing_prod_kwh=round(m_existing[mk], 1),
+                added_prod_kwh=round(m_added[mk], 1),
+                self_consumed_kwh=round(m_self[mk], 1),
+                exported_kwh=round(m_exp[mk], 1),
+                added_net_savings_eur=round(m_sav, 2),
+            )
+        )
+
+    # 5. Orientation duel at equal added kWp & purchase price
+    bench_kwp = added_total_kwp if added_total_kwp > 0.05 else 1.6
+    bench_price = price if price > 0 else 1800.0
+    candidate_configs: List[Tuple[str, str, float, float, float]] = [
+        ("south_100", "100 % Sud", bench_kwp, 0.0, 0.0),
+        ("east_west_50_50", "50 % Est / 50 % Ouest", 0.0, round(bench_kwp * 0.5, 2), round(bench_kwp * 0.5, 2)),
+        ("east_100", "100 % Est", 0.0, bench_kwp, 0.0),
+        ("west_100", "100 % Ouest", 0.0, 0.0, bench_kwp),
+        (
+            "mix_south_ew",
+            "50 % Sud / 25 % Est / 25 % Ouest",
+            round(bench_kwp * 0.5, 2),
+            round(bench_kwp * 0.25, 2),
+            round(bench_kwp * 0.25, 2),
+        ),
+    ]
+    if added_total_kwp > 0.05:
+        matches_preset = any(
+            abs(params.solar_add_south_kwp - s_k) < 0.05
+            and abs(params.solar_add_east_kwp - e_k) < 0.05
+            and abs(params.solar_add_west_kwp - w_k) < 0.05
+            for _, _, s_k, e_k, w_k in candidate_configs
+        )
+        if not matches_preset:
+            candidate_configs.append(
+                (
+                    "custom",
+                    "Votre mix configuré",
+                    round(params.solar_add_south_kwp, 2),
+                    round(params.solar_add_east_kwp, 2),
+                    round(params.solar_add_west_kwp, 2),
+                )
+            )
+
+    orientation_comparison: List[SolarOrientationScenario] = []
+    for sc_id, sc_label, s_k, e_k, w_k in candidate_configs:
+        sc_series = [
+            us * s_k + ue * e_k + uw * w_k
+            for us, ue, uw in zip(unit_south, unit_east, unit_west)
+        ]
+        sc_prod = sum(sc_series)
+        sc_hours, _, _ = _apply_added_solar_to_hours(raw_base_hours, sc_series)
+        sc_res, _, sc_solar_m, _ = _simulate_single_tariff(sc_hours, ref_tariff, params, days_count)
+        sc_exp = _marginal_export(sc_solar_m, no_add_solar_m, sc_prod)
+        sc_self = max(0.0, sc_prod - sc_exp)
+        sc_sc_pct = (sc_self / sc_prod * 100.0) if sc_prod > 1e-6 else 0.0
+        sc_sav_annual = (no_add_res.net_total_eur - sc_res.net_total_eur) * annual_scale
+        sc_payback = (
+            round(bench_price / sc_sav_annual, 1)
+            if (bench_price > 0 and sc_sav_annual > 1.0)
+            else (0.0 if bench_price == 0 else None)
+        )
+        sc_profit_life = sc_sav_annual * lifespan - bench_price
+        orientation_comparison.append(
+            SolarOrientationScenario(
+                id=sc_id,
+                label=sc_label,
+                south_kwp=s_k,
+                east_kwp=e_k,
+                west_kwp=w_k,
+                added_prod_kwh=round(sc_prod * annual_scale, 1),
+                added_self_consumed_kwh=round(sc_self * annual_scale, 1),
+                added_export_kwh=round(sc_exp * annual_scale, 1),
+                self_consumption_rate_pct=round(sc_sc_pct, 1),
+                annual_net_savings_eur=round(sc_sav_annual, 2),
+                payback_years=sc_payback,
+                net_profit_lifespan_eur=round(sc_profit_life, 2),
+            )
+        )
+
+    orientation_comparison.sort(key=lambda s: s.annual_net_savings_eur, reverse=True)
+
+    return SolarProductionAnalysis(
+        reference_tariff_id=ref_tariff.id,
+        reference_tariff_name=reference_result.name,
+        has_production_sensor=has_prod_sensor,
+        estimated_existing_kwp=estimated_existing_kwp,
+        existing_prod_kwh=round(existing_prod_kwh, 1),
+        existing_self_consumed_kwh=round(existing_self_consumed_kwh, 1),
+        existing_export_kwh=round(existing_export_kwh, 1),
+        existing_self_consumption_rate_pct=round(existing_sc_pct, 1),
+        existing_autoproduction_rate_pct=round(existing_auto_pct, 1),
+        existing_annual_savings_eur=round(existing_annual_savings_eur, 2),
+        added_total_kwp=added_total_kwp,
+        added_south_kwp=round(params.solar_add_south_kwp, 2),
+        added_east_kwp=round(params.solar_add_east_kwp, 2),
+        added_west_kwp=round(params.solar_add_west_kwp, 2),
+        purchase_price_eur=round(price, 2),
+        lifespan_years=lifespan,
+        tilt_deg=params.solar_add_tilt_deg,
+        added_prod_kwh=round(added_prod_kwh * annual_scale, 1),
+        added_self_consumed_kwh=round(added_self_consumed_kwh * annual_scale, 1),
+        added_export_kwh=round(added_export_kwh * annual_scale, 1),
+        new_total_prod_kwh=round(new_total_prod_kwh, 1),
+        new_self_consumption_rate_pct=round(new_sc_pct, 1),
+        new_autoproduction_rate_pct=round(new_auto_pct, 1),
+        annual_import_savings_eur=round(annual_import_savings, 2),
+        annual_export_revenue_eur=round(annual_export_revenue, 2),
+        annual_net_savings_eur=round(annual_net_savings, 2),
+        amortized_annual_cost_eur=round(amortized_annual_cost, 2),
+        payback_years=payback,
+        lcoe_eur_per_kwh=lcoe,
+        net_profit_over_lifespan_eur=round(net_profit_life, 2),
+        hourly_curve=hourly_curve,
+        monthly_curve=monthly_curve,
+        orientation_comparison=orientation_comparison,
+    )
+
