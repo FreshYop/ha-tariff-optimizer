@@ -28,8 +28,9 @@
 
       <nav class="tab-nav" role="tablist" aria-label="Navigation principale">
         <button class="tab-btn active" role="tab" aria-selected="true" data-tab="compare" id="tab-compare">Comparateur &amp; What-If</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-tab="solar" id="tab-solar">Solaire &amp; Extension</button>
         <button class="tab-btn" role="tab" aria-selected="false" data-tab="battery" id="tab-battery">Batterie &amp; Amortissement</button>
-        <button class="tab-btn" role="tab" aria-selected="false" data-tab="appliances" id="tab-appliances">Postes &amp; Solaire</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-tab="appliances" id="tab-appliances">Postes &amp; Veilles</button>
         <button class="tab-btn" role="tab" aria-selected="false" data-tab="kva" id="tab-kva">Puissance kVA</button>
         <button class="tab-btn" role="tab" aria-selected="false" data-tab="settings" id="tab-settings">Sources HA &amp; Tarifs YAML</button>
       </nav>
@@ -209,6 +210,21 @@
               </div>
               <p class="field-hint" id="battery-feedback">Rendement A/R 90 %, puissance max 3 kW.</p>
             </div>
+
+            <hr class="divider" />
+            <p class="section-kicker">Extension panneaux solaires</p>
+            <div class="control-group" style="margin-bottom: 0;">
+              <div id="solar-mini-roi" class="battery-mini-roi hidden">
+                <div class="battery-mini-roi-line">
+                  <span id="solar-roi-summary">—</span>
+                  <button type="button" class="btn-text" id="btn-goto-solar">Détails →</button>
+                </div>
+              </div>
+              <div class="battery-mini-roi-line" id="solar-mini-cta" style="margin-top: 4px;">
+                <span class="field-hint" style="margin: 0;">Simuler +Sud / +Est / +Ouest</span>
+                <button type="button" class="btn-text" id="btn-goto-solar-cta">Configurer →</button>
+              </div>
+            </div>
           </aside>
 
           <!-- Right Results Column -->
@@ -256,7 +272,203 @@
         </div>
       </section>
 
-      <!-- TAB 2: BATTERY & AMORTIZATION -->
+      <!-- TAB 2: SOLAR PRODUCTION & PANEL EXTENSION -->
+      <section class="tab-panel" id="panel-solar" role="tabpanel">
+        <div id="solar-no-sensor-banner" class="info-banner hidden" role="status">
+          <span>Capteur de production solaire totale non configuré : seul le surplus injecté est mesuré. Sélectionnez l'entité de votre onduleur / micro-onduleurs dans <strong>Sources HA</strong> pour mesurer l'autoconsommation directe réelle.</span>
+          <button type="button" class="btn btn-secondary" id="btn-solar-setup-sensor" style="height: 30px; font-size: 12px;">Configurer le capteur PV →</button>
+        </div>
+
+        <!-- Existing Installation Telemetry -->
+        <div class="kpi-strip">
+          <article class="kpi-tile">
+            <span class="kpi-label">Production solaire actuelle</span>
+            <div class="kpi-value-row">
+              <strong class="kpi-value mono" id="sol-ex-prod">—</strong>
+            </div>
+            <span class="kpi-sub" id="sol-ex-kwp">—</span>
+          </article>
+
+          <article class="kpi-tile">
+            <span class="kpi-label">Autoconsommation directe</span>
+            <div class="kpi-value-row">
+              <strong class="kpi-value mono text-emerald" id="sol-ex-sc">—</strong>
+            </div>
+            <span class="kpi-sub" id="sol-ex-sc-kwh">—</span>
+          </article>
+
+          <article class="kpi-tile">
+            <span class="kpi-label">Autoproduction du foyer</span>
+            <div class="kpi-value-row">
+              <strong class="kpi-value mono" id="sol-ex-auto">—</strong>
+            </div>
+            <span class="kpi-sub">Part de la conso totale couverte en direct</span>
+          </article>
+
+          <article class="kpi-tile kpi-highlight">
+            <span class="kpi-label">Économie annuelle actuelle</span>
+            <div class="kpi-value-row">
+              <strong class="kpi-value mono text-emerald" id="sol-ex-savings">—</strong>
+            </div>
+            <span class="kpi-sub" id="sol-ex-ref">—</span>
+          </article>
+        </div>
+
+        <!-- Solar Extension Simulator Controls -->
+        <section class="panel">
+          <div class="panel-header">
+            <div>
+              <h2>Simulateur d'ajout de panneaux solaires (Orientation, Puissance &amp; Prix)</h2>
+              <p class="panel-sub">Calibré heure par heure sur votre historique météo réel · couplé au comparateur d'offres, au pilotage VE et à la batterie</p>
+            </div>
+            <div class="btn-row">
+              <button type="button" class="btn btn-secondary sol-preset-btn" data-s="0.8" data-e="0" data-w="0" data-price="900">+2 pan. Sud (0,8 kWc · 900 €)</button>
+              <button type="button" class="btn btn-primary sol-preset-btn" data-s="0" data-e="0.8" data-w="0.8" data-price="1800">+2 Est + 2 Ouest (1,6 kWc · 1 800 €)</button>
+              <button type="button" class="btn btn-secondary sol-preset-btn" data-s="1.6" data-e="0" data-w="0" data-price="1800">+4 pan. Sud (1,6 kWc · 1 800 €)</button>
+              <button type="button" class="btn btn-text sol-preset-btn" data-s="0" data-e="0" data-w="0" data-price="1800">Réinitialiser</button>
+            </div>
+          </div>
+
+          <div class="control-row-3">
+            <div class="control-group">
+              <div class="slider-header">
+                <label class="field-label" for="inp-sol-south">Ajout orientation <strong>Sud (180°)</strong></label>
+                <span class="mono slider-val" id="val-sol-south">0,0 kWc</span>
+              </div>
+              <input type="range" id="inp-sol-south" min="0" max="10" step="0.2" value="0" class="slider" />
+              <p class="field-hint">Pic à midi solaire (~13h–14h) · meilleur rendement annuel brut.</p>
+            </div>
+
+            <div class="control-group">
+              <div class="slider-header">
+                <label class="field-label" for="inp-sol-east">Ajout orientation <strong>Est (90°)</strong></label>
+                <span class="mono slider-val" id="val-sol-east">0,0 kWc</span>
+              </div>
+              <input type="range" id="inp-sol-east" min="0" max="10" step="0.2" value="0" class="slider" />
+              <p class="field-hint">Pic matinal (~10h–11h) · couvre le réveil et le matin.</p>
+            </div>
+
+            <div class="control-group">
+              <div class="slider-header">
+                <label class="field-label" for="inp-sol-west">Ajout orientation <strong>Ouest (270°)</strong></label>
+                <span class="mono slider-val" id="val-sol-west">0,0 kWc</span>
+              </div>
+              <input type="range" id="inp-sol-west" min="0" max="10" step="0.2" value="0" class="slider" />
+              <p class="field-hint">Pic fin d'après-midi (~15h–18h) · couvre le retour à la maison.</p>
+            </div>
+          </div>
+
+          <div class="control-row-4" style="margin-top: 6px;">
+            <div class="control-group" style="margin-bottom: 0;">
+              <label class="field-label" for="inp-sol-price">Prix panneaux + pose (€)</label>
+              <input type="number" id="inp-sol-price" min="0" max="50000" step="100" value="1800" class="text-input mono" />
+            </div>
+            <div class="control-group" style="margin-bottom: 0;">
+              <label class="field-label" for="inp-sol-tilt">Inclinaison (°)</label>
+              <input type="number" id="inp-sol-tilt" min="0" max="90" step="5" value="30" class="text-input mono" />
+            </div>
+            <div class="control-group" style="margin-bottom: 0;">
+              <label class="field-label" for="inp-sol-life">Durée de vie (ans)</label>
+              <input type="number" id="inp-sol-life" min="5" max="40" step="1" value="25" class="text-input mono" />
+            </div>
+            <div class="control-group" style="margin-bottom: 0;">
+              <label class="field-label" for="inp-sol-lat">Latitude France (°N)</label>
+              <input type="number" id="inp-sol-lat" min="41" max="51.5" step="0.5" value="46.5" class="text-input mono" />
+            </div>
+          </div>
+        </section>
+
+        <!-- Extension ROI KPI Strip (visible when added_total_kwp > 0) -->
+        <div id="solar-ext-kpis" class="kpi-strip hidden">
+          <article class="kpi-tile kpi-highlight">
+            <span class="kpi-label">Amortissement extension (ROI)</span>
+            <div class="kpi-value-row">
+              <strong class="kpi-value mono" id="sol-add-payback">—</strong>
+            </div>
+            <span class="kpi-sub" id="sol-add-amort">—</span>
+          </article>
+
+          <article class="kpi-tile">
+            <span class="kpi-label">Gain net réel / an</span>
+            <div class="kpi-value-row">
+              <strong class="kpi-value mono text-emerald" id="sol-add-savings">—</strong>
+            </div>
+            <span class="kpi-sub" id="sol-add-savings-detail">—</span>
+          </article>
+
+          <article class="kpi-tile">
+            <span class="kpi-label">Production ajoutée &amp; LCOE</span>
+            <div class="kpi-value-row">
+              <strong class="kpi-value mono" id="sol-add-prod">—</strong>
+            </div>
+            <span class="kpi-sub" id="sol-add-lcoe">—</span>
+          </article>
+
+          <article class="kpi-tile">
+            <span class="kpi-label">Nouveaux taux globaux</span>
+            <div class="kpi-value-row">
+              <strong class="kpi-value mono" id="sol-new-rates">—</strong>
+            </div>
+            <span class="kpi-sub" id="sol-add-sc-split">—</span>
+          </article>
+        </div>
+
+        <!-- 24h Curve + Monthly Curve -->
+        <div class="two-col-grid">
+          <section class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>Courbe solaire 24 h vs Consommation foyer</h2>
+                <p class="panel-sub">Visualise comment Est/Ouest élargissent la plage utile matin &amp; soir face à votre courbe de charge</p>
+              </div>
+              <div class="chart-legend" id="solar-hourly-legend"></div>
+            </div>
+            <div class="chart-box" id="chart-solar-hourly"></div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>Production &amp; gains mois par mois</h2>
+                <p class="panel-sub">Production solaire existante + extension ajoutée (kWh) et économie mensuelle (€)</p>
+              </div>
+              <div class="chart-legend" id="solar-monthly-legend"></div>
+            </div>
+            <div class="chart-box" id="chart-solar-monthly"></div>
+          </section>
+        </div>
+
+        <!-- Orientation Duel Table -->
+        <section class="panel">
+          <div class="panel-header">
+            <div>
+              <h2>Duel des orientations (à puissance &amp; budget identiques)</h2>
+              <p class="panel-sub" id="solar-duel-sub">Compare 100 % Sud vs 50/50 Est-Ouest vs 100 % Est vs 100 % Ouest sur votre historique réel</p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Configuration</th>
+                  <th class="num">S / E / O (kWc)</th>
+                  <th class="num">Production / an</th>
+                  <th class="num">Autoconsommé</th>
+                  <th class="num">Taux autoconso.</th>
+                  <th class="num">Surplus injecté</th>
+                  <th class="num">Gain net / an</th>
+                  <th class="num">Amortissement</th>
+                  <th class="num">Bilan durée de vie</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="solar-duel-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+      </section>
+
+      <!-- TAB 3: BATTERY & AMORTIZATION -->
       <section class="tab-panel" id="panel-battery" role="tabpanel">
         <!-- Empty state when capacity == 0 -->
         <div class="panel battery-empty" id="battery-empty-state">
@@ -625,11 +837,19 @@
                 </select>
               </div>
 
-              <div class="control-group">
-                <label class="field-label" for="cfg-export">Injection solaire réseau — optionnel (kWh / Wh)</label>
-                <select id="cfg-export" class="select-input">
-                  <option value="">-- Aucun (désactivé) --</option>
-                </select>
+              <div class="control-row-2">
+                <div class="control-group">
+                  <label class="field-label" for="cfg-export">Injection solaire réseau — optionnel (kWh / Wh)</label>
+                  <select id="cfg-export" class="select-input">
+                    <option value="">-- Aucun (désactivé) --</option>
+                  </select>
+                </div>
+                <div class="control-group">
+                  <label class="field-label" for="cfg-solar-prod">Production solaire brute PV — optionnel (kWh / Wh)</label>
+                  <select id="cfg-solar-prod" class="select-input">
+                    <option value="">-- Aucun (injection seule) --</option>
+                  </select>
+                </div>
               </div>
 
               <div class="control-row-2">

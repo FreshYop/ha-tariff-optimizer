@@ -58,6 +58,7 @@ Ouvrez ensuite `http://<IP_SERVEUR>:8099` et renseignez l'URL + un jeton longue 
   - Décalage de la recharge **VE** vers les **Heures Creuses / Super HC** ou sur le **surplus solaire**.
   - Effacement du **chauffage** en HP Jours Rouges (Tempo) ou Jours Sobriété (Zen Flex).
   - **Simulateur d'achat de batterie domestique & amortissement :** capacité (kWh), prix d'achat TTC (€), durée de vie, arbitrage optionnel réseau HC → HP / Jours Rouges (réserve solaire 20 h), cycle 24 h + SOC %, utilisation mensuelle, timeline 365 jours, ROI net (manque à gagner OA déduit) et LCOS (€/kWh).
+  - **Production solaire & Simulateur d'extension PV (+Sud / +Est / +Ouest) :** constat de l'existant via capteur PV optionnel (`solar_production_entity`, autoconsommation & autoproduction réelles), simulation d'ajout de panneaux par orientation calibrée heure par heure sur votre historique météo, calcul de ROI / LCOE, courbe solaire 24 h vs charge foyer, et duel automatique des orientations (`100 % Sud` vs `50/50 Est-Ouest` vs `100 % Est` vs `100 % Ouest`).
 - **Détecteur d'anomalies de veille & appareils :** suivi mensuel du **talon nocturne (P10 01h–05h)**, alerte si dérive > +15 %, détection 30 j glissants (+2,5σ) par poste et publication `binary_sensor.tariff_optimizer_consumption_anomaly` dans HA.
 - **Optimisation de la puissance souscrite (6 / 9 / 12 / 15 kVA)** avec % de pics écrêtables par délestage VE / chauffage.
 - **Catalogue tarifaire déclaratif en YAML** éditable en direct depuis l'interface.

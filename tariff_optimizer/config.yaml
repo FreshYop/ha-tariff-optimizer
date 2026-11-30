@@ -1,6 +1,6 @@
 name: "Tariff Optimizer"
 description: "Simulateur et comparateur rétrospectif d'abonnements électriques (EDF Base, HP/HC, Tempo, Zen, alternatifs) avec analyse solaire, VE, chauffage, kVA, anomalies et amortissement batterie."
-version: "1.1.0"
+version: "1.2.0"
 slug: "tariff_optimizer"
 init: false
 arch:
@@ -24,6 +24,7 @@ options:
   publish_ha_sensors: false
   grid_import_entity: ""
   grid_export_entity: ""
+  solar_production_entity: ""
   ev_entity: ""
   heating_entity: ""
   freezer_entity: ""
@@ -40,6 +41,7 @@ schema:
   publish_ha_sensors: bool
   grid_import_entity: str?
   grid_export_entity: str?
+  solar_production_entity: str?
   ev_entity: str?
   heating_entity: str?
   freezer_entity: str?

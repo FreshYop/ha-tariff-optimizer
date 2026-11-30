@@ -156,6 +156,7 @@ def generate_realistic_demo_dataset(days: int = 365, seed: int = 42) -> List[Hou
                 timestamp=ts,
                 grid_import_kwh=round(grid_import, 4),
                 grid_export_kwh=round(grid_export, 4),
+                solar_production_kwh=round(solar_prod, 4),
                 ev_kwh=round(ev_kwh, 4),
                 heating_kwh=round(heating_kwh, 4),
                 freezer_kwh=round(freezer_kwh, 4),

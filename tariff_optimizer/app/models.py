@@ -29,6 +29,7 @@ class HourlyRecord(BaseModel):
     timestamp: datetime
     grid_import_kwh: float = 0.0
     grid_export_kwh: float = 0.0
+    solar_production_kwh: float = 0.0
     ev_kwh: float = 0.0
     heating_kwh: float = 0.0
     freezer_kwh: float = 0.0
@@ -54,6 +55,13 @@ class WhatIfParams(BaseModel):
     solar_export_price_eur: float = Field(default=0.10, ge=0.0, le=0.50)
     virtual_battery_monthly_eur: float = Field(default=12.0, ge=0.0, le=100.0)
     virtual_battery_turpe_eur: float = Field(default=0.055, ge=0.0, le=0.30)
+    solar_add_south_kwp: float = Field(default=0.0, ge=0.0, le=30.0)
+    solar_add_east_kwp: float = Field(default=0.0, ge=0.0, le=30.0)
+    solar_add_west_kwp: float = Field(default=0.0, ge=0.0, le=30.0)
+    solar_add_price_eur: float = Field(default=1800.0, ge=0.0, le=50000.0)
+    solar_add_tilt_deg: int = Field(default=30, ge=0, le=90)
+    solar_add_lifespan_years: int = Field(default=25, ge=5, le=40)
+    solar_latitude: float = Field(default=46.5, ge=41.0, le=51.5)
 
 
 class HAConfig(BaseModel):
@@ -61,6 +69,7 @@ class HAConfig(BaseModel):
     ha_token: str = ""
     grid_import_entity: str = ""
     grid_export_entity: str = ""
+    solar_production_entity: str = ""
     ev_entity: str = ""
     heating_entity: str = ""
     freezer_entity: str = ""
@@ -170,6 +179,7 @@ class DatasetSummary(BaseModel):
     end_date: str
     total_import_kwh: float
     total_export_kwh: float
+    total_solar_prod_kwh: float = 0.0
     total_ev_kwh: float
     total_heating_kwh: float
     total_freezer_kwh: float
@@ -285,6 +295,76 @@ class AnomalyAnalysis(BaseModel):
     has_active_alert: bool
 
 
+class SolarHourlyCurvePoint(BaseModel):
+    hour: int
+    existing_prod_kwh: float
+    added_south_kwh: float
+    added_east_kwh: float
+    added_west_kwh: float
+    total_prod_kwh: float
+    gross_load_kwh: float
+
+
+class SolarMonthlyCurvePoint(BaseModel):
+    month: str
+    existing_prod_kwh: float
+    added_prod_kwh: float
+    self_consumed_kwh: float
+    exported_kwh: float
+    added_net_savings_eur: float
+
+
+class SolarOrientationScenario(BaseModel):
+    id: str
+    label: str
+    south_kwp: float
+    east_kwp: float
+    west_kwp: float
+    added_prod_kwh: float
+    added_self_consumed_kwh: float
+    added_export_kwh: float
+    self_consumption_rate_pct: float
+    annual_net_savings_eur: float
+    payback_years: Optional[float] = None
+    net_profit_lifespan_eur: float
+
+
+class SolarProductionAnalysis(BaseModel):
+    reference_tariff_id: str
+    reference_tariff_name: str
+    has_production_sensor: bool
+    estimated_existing_kwp: float
+    existing_prod_kwh: float
+    existing_self_consumed_kwh: float
+    existing_export_kwh: float
+    existing_self_consumption_rate_pct: float
+    existing_autoproduction_rate_pct: float
+    existing_annual_savings_eur: float
+    added_total_kwp: float
+    added_south_kwp: float
+    added_east_kwp: float
+    added_west_kwp: float
+    purchase_price_eur: float
+    lifespan_years: int
+    tilt_deg: int
+    added_prod_kwh: float
+    added_self_consumed_kwh: float
+    added_export_kwh: float
+    new_total_prod_kwh: float
+    new_self_consumption_rate_pct: float
+    new_autoproduction_rate_pct: float
+    annual_import_savings_eur: float
+    annual_export_revenue_eur: float
+    annual_net_savings_eur: float
+    amortized_annual_cost_eur: float
+    payback_years: Optional[float] = None
+    lcoe_eur_per_kwh: Optional[float] = None
+    net_profit_over_lifespan_eur: float
+    hourly_curve: List[SolarHourlyCurvePoint]
+    monthly_curve: List[SolarMonthlyCurvePoint]
+    orientation_comparison: List[SolarOrientationScenario]
+
+
 class SimulationResponse(BaseModel):
     dataset: DatasetSummary
     params: WhatIfParams
@@ -300,3 +380,4 @@ class SimulationResponse(BaseModel):
     top_expensive_days: List[ExpensiveDay]
     battery_analysis: Optional[BatteryAnalysis] = None
     anomaly_analysis: Optional[AnomalyAnalysis] = None
+    solar_analysis: Optional[SolarProductionAnalysis] = None

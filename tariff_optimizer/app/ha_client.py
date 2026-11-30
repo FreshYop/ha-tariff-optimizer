@@ -198,6 +198,8 @@ class HomeAssistantClient:
             entity_map["grid_import"] = self.config.grid_import_entity.strip()
         if self.config.grid_export_entity:
             entity_map["grid_export"] = self.config.grid_export_entity.strip()
+        if self.config.solar_production_entity:
+            entity_map["solar_production"] = self.config.solar_production_entity.strip()
         if self.config.ev_entity:
             entity_map["ev"] = self.config.ev_entity.strip()
         if self.config.heating_entity:
@@ -303,6 +305,7 @@ class HomeAssistantClient:
                     timestamp=dt,
                     grid_import_kwh=round(b.get("grid_import", 0.0), 4),
                     grid_export_kwh=round(b.get("grid_export", 0.0), 4),
+                    solar_production_kwh=round(b.get("solar_production", 0.0), 4),
                     ev_kwh=round(b.get("ev", 0.0), 4),
                     heating_kwh=round(b.get("heating", 0.0), 4),
                     freezer_kwh=round(b.get("freezer", 0.0), 4),
