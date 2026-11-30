@@ -18,11 +18,16 @@ jobs:
         with:
           python-version: "3.12"
           cache: "pip"
+          cache-dependency-path: "tariff_optimizer/requirements.txt"
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt pytest
+          pip install -r tariff_optimizer/requirements.txt pytest
+
+      - name: Validate HA repository manifests
+        run: |
+          python -c "import yaml; yaml.safe_load(open('repository.yaml')); yaml.safe_load(open('tariff_optimizer/config.yaml')); print('HA manifests valid')"
 
       - name: Run unit & API tests
         run: pytest -v
@@ -34,5 +39,5 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Verify Docker image builds cleanly
-        run: docker build --tag ha-tariff-optimizer:ci .
+      - name: Verify Home Assistant App Docker build
+        run: docker build --tag ha-tariff-optimizer:ci ./tariff_optimizer
