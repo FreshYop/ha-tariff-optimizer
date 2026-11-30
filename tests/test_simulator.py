@@ -555,7 +555,7 @@ def test_solar_extension_reduces_bill_and_computes_orientation_duel():
     ext_same = next(t for t in ext_sim.tariffs if t.tariff_id == base_sim.best_tariff_id)
     assert ext_same.net_total_eur < base_best.net_total_eur
 
-    # Export-only fallback (no solar_production_kwh sensor) still works cleanly
+    # Export-only fallback (no solar_production_kwh sensor, no existing panels configured)
     export_only_records = [r.model_copy(update={"solar_production_kwh": 0.0}) for r in records]
     fallback_sim = run_simulation(
         export_only_records,
@@ -564,8 +564,42 @@ def test_solar_extension_reduces_bill_and_computes_orientation_duel():
     )
     assert fallback_sim.solar_analysis is not None
     assert fallback_sim.solar_analysis.has_production_sensor is False
+    assert fallback_sim.solar_analysis.existing_prod_is_estimated is False
     assert fallback_sim.solar_analysis.added_prod_kwh > 0
     assert len(fallback_sim.solar_analysis.orientation_comparison) == 5
+
+    # Configured existing panels (e.g. 4 South panels = 1.6 kWp) WITHOUT PV sensor reconstructs existing prod & yield
+    configured_no_sensor = run_simulation(
+        export_only_records,
+        tariffs,
+        WhatIfParams(
+            existing_solar_south_kwp=1.6,
+            existing_solar_tilt_deg=30,
+            solar_add_east_kwp=0.8,
+            solar_add_west_kwp=0.8,
+            solar_add_price_eur=1800.0,
+        ),
+    )
+    sa_est = configured_no_sensor.solar_analysis
+    assert sa_est is not None
+    assert sa_est.has_production_sensor is False
+    assert sa_est.existing_prod_is_estimated is True
+    assert sa_est.existing_configured_kwp == 1.6
+    assert sa_est.existing_prod_kwh > 0
+    assert sa_est.existing_specific_yield_kwh_per_kwp is not None and sa_est.existing_specific_yield_kwh_per_kwp > 400
+
+    # Configured existing panels WITH PV sensor uses exact configured kWp for specific yield
+    configured_with_sensor = run_simulation(
+        records,
+        tariffs,
+        WhatIfParams(existing_solar_south_kwp=6.0, existing_solar_tilt_deg=30),
+    )
+    sa_meas = configured_with_sensor.solar_analysis
+    assert sa_meas is not None
+    assert sa_meas.has_production_sensor is True
+    assert sa_meas.existing_prod_is_estimated is False
+    assert sa_meas.existing_configured_kwp == 6.0
+    assert sa_meas.existing_specific_yield_kwh_per_kwp is not None and 400 < sa_meas.existing_specific_yield_kwh_per_kwp < 1800
 
 
 def test_fastapi_endpoints_end_to_end():
@@ -590,6 +624,8 @@ def test_fastapi_endpoints_end_to_end():
             "battery_price_eur": 4800,
             "battery_lifespan_years": 12,
             "battery_grid_arbitrage": True,
+            "existing_solar_south_kwp": 1.6,
+            "existing_solar_tilt_deg": 30,
             "solar_add_east_kwp": 0.8,
             "solar_add_west_kwp": 0.8,
             "solar_add_price_eur": 1800,
@@ -605,6 +641,7 @@ def test_fastapi_endpoints_end_to_end():
     assert len(payload["battery_analysis"]["hourly_profile"]) == 24
     assert len(payload["battery_analysis"]["daily_usage"]) >= 365
     assert payload["solar_analysis"] is not None
+    assert payload["solar_analysis"]["existing_configured_kwp"] == 1.6
     assert payload["solar_analysis"]["added_total_kwp"] == 1.6
     assert len(payload["solar_analysis"]["hourly_curve"]) == 24
     assert len(payload["solar_analysis"]["orientation_comparison"]) == 5
@@ -614,5 +651,6 @@ def test_fastapi_endpoints_end_to_end():
         a["appliance_key"] == "freezer"
         for a in payload["anomaly_analysis"]["appliance_anomalies"]
     )
+
 
 

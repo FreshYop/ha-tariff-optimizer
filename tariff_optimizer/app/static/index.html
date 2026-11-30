@@ -275,9 +275,52 @@
       <!-- TAB 2: SOLAR PRODUCTION & PANEL EXTENSION -->
       <section class="tab-panel" id="panel-solar" role="tabpanel">
         <div id="solar-no-sensor-banner" class="info-banner hidden" role="status">
-          <span>Capteur de production solaire totale non configuré : seul le surplus injecté est mesuré. Sélectionnez l'entité de votre onduleur / micro-onduleurs dans <strong>Sources HA</strong> pour mesurer l'autoconsommation directe réelle.</span>
+          <span id="solar-no-sensor-text">Capteur de production solaire cumulée non configuré : seul le surplus injecté est mesuré. Configurez vos panneaux actuels ci-dessous (estimation auto) ou liez votre compteur <strong>cumulatif (kWh)</strong> d'onduleur dans <strong>Sources HA</strong>.</span>
           <button type="button" class="btn btn-secondary" id="btn-solar-setup-sensor" style="height: 30px; font-size: 12px;">Configurer le capteur PV →</button>
         </div>
+
+        <!-- STEP 1: Existing Solar Panels Configuration -->
+        <section class="panel">
+          <div class="panel-header">
+            <div>
+              <h2>1. Votre installation solaire actuelle (panneaux déjà installés)</h2>
+              <p class="panel-sub">Déclarez vos panneaux existants pour calibrer exactement votre météo locale, mesurer le rendement spécifique (kWh/kWc/an) ou estimer la production si seul l'export réseau est mesuré.</p>
+            </div>
+            <div class="btn-row">
+              <span class="status-pill" id="sol-ex-source-pill">—</span>
+              <button type="button" class="btn btn-secondary sol-ex-preset-btn" data-s="1.6" data-e="0" data-w="0" data-tilt="30">4 pan. Sud (1,6 kWc)</button>
+              <button type="button" class="btn btn-secondary sol-ex-preset-btn" data-s="3.2" data-e="0" data-w="0" data-tilt="30">8 pan. Sud (3,2 kWc)</button>
+              <button type="button" class="btn btn-text sol-ex-preset-btn" data-s="0" data-e="0" data-w="0" data-tilt="30">Auto (estimation)</button>
+            </div>
+          </div>
+
+          <div class="control-row-4">
+            <div class="control-group" style="margin-bottom: 0;">
+              <label class="field-label" for="inp-ex-south">Existant <strong>Sud 180°</strong> (kWc)</label>
+              <input type="number" id="inp-ex-south" min="0" max="50" step="0.1" value="0" class="text-input mono" />
+            </div>
+            <div class="control-group" style="margin-bottom: 0;">
+              <label class="field-label" for="inp-ex-east">Existant <strong>Est 90°</strong> (kWc)</label>
+              <input type="number" id="inp-ex-east" min="0" max="50" step="0.1" value="0" class="text-input mono" />
+            </div>
+            <div class="control-group" style="margin-bottom: 0;">
+              <label class="field-label" for="inp-ex-west">Existant <strong>Ouest 270°</strong> (kWc)</label>
+              <input type="number" id="inp-ex-west" min="0" max="50" step="0.1" value="0" class="text-input mono" />
+            </div>
+            <div class="control-group" style="margin-bottom: 0;">
+              <label class="field-label" for="inp-ex-tilt">Inclinaison existante (°)</label>
+              <input type="number" id="inp-ex-tilt" min="0" max="90" step="5" value="30" class="text-input mono" />
+            </div>
+          </div>
+
+          <div class="btn-row" style="margin-top: 12px; justify-content: space-between;">
+            <span class="field-hint" style="margin: 0;" id="sol-ex-config-hint">Laissez à 0 kWc pour estimer automatiquement la puissance d'après votre capteur PV.</span>
+            <div class="btn-row">
+              <span class="feedback-line" id="sol-ex-save-feedback" style="margin: 0;"></span>
+              <button type="button" class="btn btn-secondary" id="btn-save-existing-solar" style="height: 32px; font-size: 12.5px;">Enregistrer mon installation</button>
+            </div>
+          </div>
+        </section>
 
         <!-- Existing Installation Telemetry -->
         <div class="kpi-strip">
@@ -302,7 +345,7 @@
             <div class="kpi-value-row">
               <strong class="kpi-value mono" id="sol-ex-auto">—</strong>
             </div>
-            <span class="kpi-sub">Part de la conso totale couverte en direct</span>
+            <span class="kpi-sub" id="sol-ex-auto-sub">Part de la conso totale couverte en direct</span>
           </article>
 
           <article class="kpi-tile kpi-highlight">
@@ -314,11 +357,11 @@
           </article>
         </div>
 
-        <!-- Solar Extension Simulator Controls -->
+        <!-- STEP 2: Solar Extension Simulator Controls -->
         <section class="panel">
           <div class="panel-header">
             <div>
-              <h2>Simulateur d'ajout de panneaux solaires (Orientation, Puissance &amp; Prix)</h2>
+              <h2>2. Simuler l'ajout de nouveaux panneaux (Orientation, Puissance &amp; Prix)</h2>
               <p class="panel-sub">Calibré heure par heure sur votre historique météo réel · couplé au comparateur d'offres, au pilotage VE et à la batterie</p>
             </div>
             <div class="btn-row">
@@ -364,7 +407,7 @@
               <input type="number" id="inp-sol-price" min="0" max="50000" step="100" value="1800" class="text-input mono" />
             </div>
             <div class="control-group" style="margin-bottom: 0;">
-              <label class="field-label" for="inp-sol-tilt">Inclinaison (°)</label>
+              <label class="field-label" for="inp-sol-tilt">Inclinaison ajout (°)</label>
               <input type="number" id="inp-sol-tilt" min="0" max="90" step="5" value="30" class="text-input mono" />
             </div>
             <div class="control-group" style="margin-bottom: 0;">
@@ -828,10 +871,13 @@
                   <input type="checkbox" id="chk-lts-only" checked />
                   <span>Uniquement les capteurs compatibles Long-Term Statistics (<code>total_increasing</code> / <code>measurement</code>)</span>
                 </label>
+                <p class="field-hint" style="margin-top: 8px;">
+                  <strong>Quel capteur choisir ?</strong> Comme pour le <em>Tableau de bord Énergie</em> de HA, les champs <strong>Énergie (kWh/Wh)</strong> attendent un <strong>compteur cumulatif</strong> (<code>[cumul]</code>) : idéalement le <strong>total cumulé à vie</strong> (recommandé). Un compteur <strong>journalier ou annuel</strong> <code>total_increasing</code> fonctionne aussi (HA calcule automatiquement le delta heure par heure). <strong>N'utilisez pas la puissance temps réel (W)</strong> sauf pour le champ <em>Puissance instantanée réseau</em>.
+                </p>
               </div>
 
               <div class="control-group">
-                <label class="field-label" for="cfg-import">Soutirage réseau global — <strong>obligatoire</strong> (kWh / Wh)</label>
+                <label class="field-label" for="cfg-import">Soutirage réseau global — <strong>obligatoire</strong> (compteur cumulatif kWh / Wh)</label>
                 <select id="cfg-import" class="select-input">
                   <option value="">-- Sélectionner un capteur énergie --</option>
                 </select>
@@ -839,16 +885,17 @@
 
               <div class="control-row-2">
                 <div class="control-group">
-                  <label class="field-label" for="cfg-export">Injection solaire réseau — optionnel (kWh / Wh)</label>
+                  <label class="field-label" for="cfg-export">Injection solaire réseau — optionnel (cumulatif kWh / Wh)</label>
                   <select id="cfg-export" class="select-input">
                     <option value="">-- Aucun (désactivé) --</option>
                   </select>
                 </div>
                 <div class="control-group">
-                  <label class="field-label" for="cfg-solar-prod">Production solaire brute PV — optionnel (kWh / Wh)</label>
+                  <label class="field-label" for="cfg-solar-prod">Production solaire cumulée PV — optionnel (kWh / Wh)</label>
                   <select id="cfg-solar-prod" class="select-input">
-                    <option value="">-- Aucun (injection seule) --</option>
+                    <option value="">-- Aucun (injection seule ou estimation) --</option>
                   </select>
+                  <p class="field-hint">Compteur cumulatif total de l'onduleur (recommandé, ex. <em>Total / Lifetime Energy</em>) ; journalier/annuel <code>total_increasing</code> acceptés. Pas la puissance temps réel (W).</p>
                 </div>
               </div>
 

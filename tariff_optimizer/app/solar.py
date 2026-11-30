@@ -92,51 +92,77 @@ def extract_weather_calibration(
     records: List[HourlyRecord],
     latitude_deg: float = 46.5,
     tilt_deg: float = 30.0,
+    existing_south_kwp: float = 0.0,
+    existing_east_kwp: float = 0.0,
+    existing_west_kwp: float = 0.0,
+    existing_tilt_deg: float = 30.0,
 ) -> Tuple[List[float], float, bool]:
     """
     Calibrates hourly sky clearness factors (k_t) against the user's real historical PV data.
-    Returns (clearness_per_record, estimated_existing_kwp, has_production_sensor).
+    Returns (clearness_per_record, effective_existing_kwp, has_production_sensor).
 
-    - When solar_production_kwh is recorded, extracts actual hourly clearness relative to South
-      clear-sky irradiance (with daily clearness fallback for early/late hours).
-    - When only grid_export_kwh is available, uses daily export peaks as a proxy for sunny vs cloudy days.
+    - When the user configures their existing panels (existing_south/east/west_kwp > 0),
+      the exact composite clear-sky curve of their real installation is used for calibration.
+    - Otherwise, existing installed kWp is auto-estimated from P98 daytime ratios assuming South.
+    - When only grid_export_kwh is available, uses daily export ratios as a weather proxy.
     """
     has_prod_sensor = any(r.solar_production_kwh > 0.01 for r in records)
     ref_series = [
         (r.solar_production_kwh if has_prod_sensor else r.grid_export_kwh) / (max(1, r.step_minutes) / 60.0)
         for r in records
     ]
-    clear_south = [
-        clear_sky_poa_kw_per_kwp(
-            r.timestamp,
-            azimuth_deg=180.0,
-            tilt_deg=tilt_deg,
-            latitude_deg=latitude_deg,
-            step_minutes=r.step_minutes,
-        )
-        for r in records
-    ]
 
-    # Estimate existing installed kWp from the 98th percentile of positive daytime ratios
-    ratios: List[float] = []
-    for kw_actual, kw_clear in zip(ref_series, clear_south):
-        if kw_actual > 0.05 and kw_clear > 0.35:
-            ratios.append(kw_actual / kw_clear)
-
-    if len(ratios) >= 20:
-        ratios.sort()
-        idx_p98 = min(len(ratios) - 1, int(len(ratios) * 0.98))
-        estimated_kwp = max(0.3, ratios[idx_p98])
-        # If we only observed export (behind-the-meter self-consumption hidden), add modest 15% headroom
-        if not has_prod_sensor:
-            estimated_kwp *= 1.15
+    configured_kwp = existing_south_kwp + existing_east_kwp + existing_west_kwp
+    if configured_kwp > 0.05:
+        # Exact composite clear-sky kW for the user's declared existing PV array
+        clear_ref_kw: List[float] = []
+        for r in records:
+            kw_total = 0.0
+            if existing_south_kwp > 0.0:
+                kw_total += existing_south_kwp * clear_sky_poa_kw_per_kwp(
+                    r.timestamp, 180.0, existing_tilt_deg, latitude_deg, r.step_minutes
+                )
+            if existing_east_kwp > 0.0:
+                kw_total += existing_east_kwp * clear_sky_poa_kw_per_kwp(
+                    r.timestamp, 90.0, existing_tilt_deg, latitude_deg, r.step_minutes
+                )
+            if existing_west_kwp > 0.0:
+                kw_total += existing_west_kwp * clear_sky_poa_kw_per_kwp(
+                    r.timestamp, 270.0, existing_tilt_deg, latitude_deg, r.step_minutes
+                )
+            clear_ref_kw.append(kw_total)
+        estimated_kwp = configured_kwp
     else:
-        estimated_kwp = 0.0
+        clear_per_kwp = [
+            clear_sky_poa_kw_per_kwp(
+                r.timestamp,
+                azimuth_deg=180.0,
+                tilt_deg=tilt_deg,
+                latitude_deg=latitude_deg,
+                step_minutes=r.step_minutes,
+            )
+            for r in records
+        ]
+        # Auto-estimate existing installed kWp from the 98th percentile of positive daytime ratios
+        ratios: List[float] = []
+        for kw_actual, kw_clear in zip(ref_series, clear_per_kwp):
+            if kw_actual > 0.05 and kw_clear > 0.35:
+                ratios.append(kw_actual / kw_clear)
+
+        if len(ratios) >= 20:
+            ratios.sort()
+            idx_p98 = min(len(ratios) - 1, int(len(ratios) * 0.98))
+            estimated_kwp = max(0.3, ratios[idx_p98])
+            if not has_prod_sensor:
+                estimated_kwp *= 1.15
+        else:
+            estimated_kwp = 0.0
+        clear_ref_kw = [kw * estimated_kwp for kw in clear_per_kwp]
 
     # Compute daily clearness index first (robust for morning East & evening West hours)
     day_actual: Dict[str, float] = defaultdict(float)
     day_clear: Dict[str, float] = defaultdict(float)
-    for r, kw_act, kw_clr in zip(records, ref_series, clear_south):
+    for r, kw_act, kw_clr in zip(records, ref_series, clear_ref_kw):
         dt_h = max(1, r.step_minutes) / 60.0
         d_key = r.timestamp.date().isoformat()
         day_actual[d_key] += kw_act * dt_h
@@ -144,22 +170,23 @@ def extract_weather_calibration(
 
     day_kt: Dict[str, float] = {}
     for d_key, clr_kwh in day_clear.items():
-        if estimated_kwp > 0.1 and clr_kwh > 0.3 and has_prod_sensor:
-            raw_kt = day_actual[d_key] / (clr_kwh * estimated_kwp)
+        if estimated_kwp > 0.05 and clr_kwh > 0.25 and has_prod_sensor:
+            raw_kt = day_actual[d_key] / clr_kwh
             day_kt[d_key] = min(1.08, max(0.14, raw_kt))
-        elif estimated_kwp > 0.1 and clr_kwh > 0.3 and day_actual[d_key] > 0.05:
+        elif estimated_kwp > 0.05 and clr_kwh > 0.25 and day_actual[d_key] > 0.05:
             # Export-only proxy: scale gently around typical French clearness
-            raw_kt = (day_actual[d_key] / (clr_kwh * estimated_kwp)) * 1.35 + 0.18
+            raw_kt = (day_actual[d_key] / clr_kwh) * 1.35 + 0.18
             day_kt[d_key] = min(1.02, max(0.20, raw_kt))
         else:
             day_kt[d_key] = DEFAULT_CLEARNESS_INDEX
 
-    # Hourly clearness blends actual hourly ratio (when South sun is strong) with daily clearness
+    # Hourly clearness blends actual hourly ratio (when existing sun is strong) with daily clearness
     hourly_kt: List[float] = []
-    for r, kw_act, kw_clr in zip(records, ref_series, clear_south):
+    min_strong_kw = max(0.15, 0.25 * estimated_kwp)
+    for r, kw_act, kw_clr in zip(records, ref_series, clear_ref_kw):
         d_kt = day_kt.get(r.timestamp.date().isoformat(), DEFAULT_CLEARNESS_INDEX)
-        if has_prod_sensor and estimated_kwp > 0.1 and kw_clr > 0.25:
-            h_kt = min(1.12, max(0.10, kw_act / (kw_clr * estimated_kwp)))
+        if has_prod_sensor and estimated_kwp > 0.05 and kw_clr > min_strong_kw:
+            h_kt = min(1.12, max(0.10, kw_act / kw_clr))
             hourly_kt.append(0.75 * h_kt + 0.25 * d_kt)
         else:
             hourly_kt.append(d_kt)

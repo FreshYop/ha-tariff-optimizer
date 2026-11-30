@@ -21,8 +21,8 @@ configuration:
     name: Solar export energy entity (optional here)
     description: Selectable via filtered dropdown inside the Web UI.
   solar_production_entity:
-    name: Total solar PV production entity (optional here)
-    description: Gross inverter/panel production (kWh/Wh) used to measure direct self-consumption and calibrate PV extension simulations.
+    name: Cumulative solar PV production entity (optional here)
+    description: Cumulative kWh/Wh counter (lifetime total recommended, or daily/annual total_increasing — not real-time W). Selectable inside the Web UI.
   ev_entity:
     name: EV charger energy entity (optional here)
     description: Selectable via filtered dropdown inside the Web UI.
