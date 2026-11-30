@@ -175,10 +175,111 @@ def test_enedis_csv_parser(tmp_path: Path):
     )
     tempo_svc = TempoCalendarService(tmp_path)
     records = asyncio.run(parse_enedis_csv(sample_csv, tempo_svc))
-    assert len(records) == 2
-    assert abs(records[0].grid_import_kwh - 3.0) < 0.01
-    assert abs(records[0].peak_power_kw - 4.0) < 0.01
-    assert abs(records[1].grid_import_kwh - 1.0) < 0.01
+    # Preserves native 30-min granularity
+    assert len(records) == 4
+    assert all(r.step_minutes == 30 for r in records)
+    assert abs((records[0].grid_import_kwh + records[1].grid_import_kwh) - 3.0) < 0.01
+    assert abs(records[1].peak_power_kw - 4.0) < 0.01
+    assert abs((records[2].grid_import_kwh + records[3].grid_import_kwh) - 1.0) < 0.01
+
+
+def test_half_hour_hc_windows_exact_billing():
+    tariffs = _default_tariffs()
+    half_h = next(t for t in tariffs if t.id == "edf_bleu_hphc_demi_heure")
+
+    # 22:00 = HP, 22:30 = HC, 06:00 = HC, 06:30 = HP
+    records = [
+        HourlyRecord(timestamp=datetime(2026, 2, 10, 22, 0), grid_import_kwh=2.0, step_minutes=30),
+        HourlyRecord(timestamp=datetime(2026, 2, 10, 22, 30), grid_import_kwh=2.0, step_minutes=30),
+        HourlyRecord(timestamp=datetime(2026, 2, 11, 6, 0), grid_import_kwh=2.0, step_minutes=30),
+        HourlyRecord(timestamp=datetime(2026, 2, 11, 6, 30), grid_import_kwh=2.0, step_minutes=30),
+    ]
+    sim = run_simulation(records, [half_h], WhatIfParams(subscribed_kva=9, current_tariff_id=half_h.id))
+    res = sim.tariffs[0]
+    assert sim.dataset.step_minutes == 30
+    assert abs(res.hp_kwh - 4.0) < 0.01
+    assert abs(res.hc_kwh - 4.0) < 0.01
+    expected_energy = 4.0 * half_h.rates["hp"] + 4.0 * half_h.rates["hc"]
+    assert abs(res.energy_cost_eur - expected_energy) < 0.02
+
+
+def test_myelectricaldata_client_chunking_cache_and_ha_merge(tmp_path: Path):
+    from datetime import date
+    import httpx
+    from app.myelectricaldata import MyElectricalDataClient, merge_enedis_with_ha_submeters
+
+    call_log = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        call_log.append(str(request.url))
+        # Parse start/end from path: /<type>/<prm>/start/<start>/end/<end>/
+        parts = [p for p in request.url.path.split("/") if p]
+        kind = parts[0]
+        start_d = date.fromisoformat(parts[3])
+        end_d = date.fromisoformat(parts[5])
+        readings = []
+        cur = start_d
+        while cur < end_d:
+            val_w = "2000" if kind == "consumption_load_curve" else "1000"
+            readings.append({"date": f"{cur.isoformat()} 12:00:00", "value": val_w})
+            readings.append({"date": f"{cur.isoformat()} 12:30:00", "value": val_w})
+            cur += timedelta(days=1)
+        return httpx.Response(200, json={"meter_reading": {"interval_reading": readings}})
+
+    transport = httpx.MockTransport(handler)
+    tempo_svc = TempoCalendarService(tmp_path)
+    med = MyElectricalDataClient(
+        prm="12345678901234",
+        token="secret-med-token",
+        data_dir=tmp_path,
+        transport=transport,
+    )
+
+    # 10 days -> must chunk into 2 x <=7-day requests for consumption + 2 for production = 4 calls
+    records, stats = asyncio.run(
+        med.fetch_30min_records(
+            days_history=10,
+            tempo_service=tempo_svc,
+            include_production=True,
+            end_date=date(2026, 2, 10),
+        )
+    )
+    assert stats["api_calls"] == 4
+    assert len(records) == 20
+    assert all(r.step_minutes == 30 for r in records)
+    assert abs(records[0].grid_import_kwh - 1.0) < 0.01  # 2000W * 0.5h = 1.0 kWh
+    assert abs(records[0].grid_export_kwh - 0.5) < 0.01  # 1000W * 0.5h = 0.5 kWh
+
+    # Second call on the exact same period must hit local cache with 0 API calls
+    call_log.clear()
+    records2, stats2 = asyncio.run(
+        med.fetch_30min_records(
+            days_history=10,
+            tempo_service=tempo_svc,
+            include_production=True,
+            end_date=date(2026, 2, 10),
+        )
+    )
+    assert stats2["api_calls"] == 0
+    assert len(call_log) == 0
+    assert len(records2) == 20
+
+    # Merge hourly HA sub-meters onto 30-min Linky intervals (split evenly across 12:00 and 12:30)
+    ha_records = [
+        HourlyRecord(
+            timestamp=datetime(2026, 2, 1, 12, 0),
+            grid_import_kwh=2.0,
+            ev_kwh=1.2,
+            heating_kwh=0.6,
+            freezer_kwh=0.08,
+        )
+    ]
+    merged = merge_enedis_with_ha_submeters(records, ha_records)
+    day1_slots = [r for r in merged if r.timestamp.date() == date(2026, 2, 1)]
+    assert len(day1_slots) == 2
+    assert abs(sum(r.ev_kwh for r in day1_slots) - 1.2) < 0.01
+    assert abs(sum(r.heating_kwh for r in day1_slots) - 0.6) < 0.01
+    assert abs(sum(r.freezer_kwh for r in day1_slots) - 0.08) < 0.01
 
 
 def test_battery_purchase_roi_and_daily_telemetry():

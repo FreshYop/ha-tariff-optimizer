@@ -19,6 +19,7 @@ from app.ha_client import (
     save_ha_config,
 )
 from app.models import HAConfig, HourlyRecord, SimulationResponse, WhatIfParams
+from app.myelectricaldata import MyElectricalDataClient, merge_enedis_with_ha_submeters
 from app.simulator import run_simulation
 from app.tariffs import load_tariffs, reset_custom_tariffs, save_custom_tariffs
 from app.tempo import TempoCalendarService
@@ -121,14 +122,18 @@ async def get_config():
     data = state.config.model_dump()
     if data.get("ha_token"):
         data["ha_token"] = "••••••••"
+    if data.get("med_token"):
+        data["med_token"] = "••••••••"
     return data
 
 
 @app.put("/api/config")
 async def update_config(new_cfg: HAConfig):
-    # Preserve existing token if user sent masked placeholder
+    # Preserve existing tokens if user sent masked placeholders
     if new_cfg.ha_token == "••••••••":
         new_cfg.ha_token = state.config.ha_token
+    if new_cfg.med_token == "••••••••":
+        new_cfg.med_token = state.config.med_token
     state.config = new_cfg
     save_ha_config(DATA_DIR, new_cfg)
     return {"status": "ok"}
@@ -160,6 +165,61 @@ async def sync_from_ha(cfg: Optional[HAConfig] = None):
         }
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/med/sync")
+async def sync_from_myelectricaldata(cfg: Optional[HAConfig] = None):
+    effective = cfg or state.config
+    if effective.ha_token == "••••••••":
+        effective.ha_token = state.config.ha_token
+    if effective.med_token == "••••••••":
+        effective.med_token = state.config.med_token
+
+    med_client = MyElectricalDataClient(
+        prm=effective.med_prm,
+        token=effective.med_token,
+        data_dir=DATA_DIR,
+        base_url=effective.med_base_url or "https://www.myelectricaldata.fr",
+    )
+    try:
+        records, sync_stats = await med_client.fetch_30min_records(
+            days_history=effective.days_history,
+            tempo_service=state.tempo_service,
+            include_production=effective.med_include_production,
+        )
+        merged_ha = False
+        if effective.med_merge_ha_submeters:
+            ha_client = HomeAssistantClient(effective)
+            if ha_client.configured:
+                try:
+                    ha_records = await ha_client.fetch_hourly_statistics(state.tempo_service)
+                    records = merge_enedis_with_ha_submeters(records, ha_records)
+                    merged_ha = True
+                except Exception as exc:
+                    logger.warning("HA sub-meter merge skipped during MED sync: %s", exc)
+
+        state.records = records
+        suffix = " + sous-compteurs HA" if merged_ha else ""
+        state.source_name = f"Linky / MyElectricalData 30 min ({med_client.prm[-4:]}){suffix}"
+        return {
+            "status": "ok",
+            "source_name": state.source_name,
+            "merged_ha_submeters": merged_ha,
+            **sync_stats,
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/med/cache")
+async def clear_med_cache():
+    med_client = MyElectricalDataClient(
+        prm=state.config.med_prm,
+        token=state.config.med_token,
+        data_dir=DATA_DIR,
+    )
+    cleared = med_client.clear_cache()
+    return {"status": "ok", "cleared": cleared}
 
 
 @app.post("/api/ha/publish-sensors")
@@ -199,10 +259,12 @@ async def import_enedis_csv(file: UploadFile = File(...)):
             text = raw_bytes.decode("latin-1")
         records = await parse_enedis_csv(text, state.tempo_service)
         state.records = records
-        state.source_name = f"Import CSV Enedis ({file.filename or 'export.csv'})"
+        step = records[0].step_minutes if records else 60
+        state.source_name = f"Import CSV Enedis {step} min ({file.filename or 'export.csv'})"
         return {
             "status": "ok",
             "hours_loaded": len(records),
+            "step_minutes": step,
             "source_name": state.source_name,
         }
     except Exception as exc:

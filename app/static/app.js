@@ -149,8 +149,9 @@
 
   function renderHeader(sim) {
     const d = sim.dataset;
+    const stepTxt = d.step_minutes ? `pas ${d.step_minutes} min` : "pas 60 min";
     $("dataset-subtitle").textContent =
-      `Du ${d.start_date} au ${d.end_date} · ${fmtNum(d.hours_count)} h · Tempo : ${d.tempo_days_blue}B / ${d.tempo_days_white}W / ${d.tempo_days_red}R`;
+      `Du ${d.start_date} au ${d.end_date} · ${fmtNum(d.hours_count)} h (${stepTxt}) · Tempo : ${d.tempo_days_blue}B / ${d.tempo_days_white}W / ${d.tempo_days_red}R`;
     $("source-badge").textContent = d.source;
     $("source-badge").title = d.source;
   }
@@ -875,6 +876,10 @@
     $("cfg-freezer").value = cfg.freezer_entity || "";
     $("cfg-peak").value = cfg.power_peak_entity || "";
     $("cfg-days").value = cfg.days_history || 365;
+    $("cfg-med-prm").value = cfg.med_prm || "";
+    $("cfg-med-token").value = cfg.med_token || "";
+    $("cfg-med-prod").checked = cfg.med_include_production !== false;
+    $("cfg-med-merge").checked = cfg.med_merge_ha_submeters !== false;
 
     if (cfg.subscribed_kva) $("sel-kva").value = String(cfg.subscribed_kva);
     if (cfg.current_tariff_id && state.tariffsList.some((t) => t.id === cfg.current_tariff_id)) {
@@ -901,6 +906,10 @@
       subscribed_kva: parseInt($("sel-kva").value, 10) || 9,
       solar_export_price_eur: parseFloat($("inp-oa-price").value) || 0.1,
       publish_ha_sensors: false,
+      med_prm: $("cfg-med-prm").value.trim(),
+      med_token: $("cfg-med-token").value.trim(),
+      med_include_production: Boolean($("cfg-med-prod").checked),
+      med_merge_ha_submeters: Boolean($("cfg-med-merge").checked),
     };
   }
 
@@ -1034,6 +1043,41 @@
       await runSimulationNow();
     });
 
+    // MyElectricalData / Linky 30-min Sync
+    $("btn-med-sync").addEventListener("click", async () => {
+      setFeedback("med-feedback", "Synchronisation Linky 30 min (par blocs de 7 jours + cache incrémental)...");
+      try {
+        const cfg = readConfigForm();
+        await api("/config", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(cfg),
+        });
+        const res = await api("/med/sync", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(cfg),
+        });
+        const mergeTxt = res.merged_ha_submeters ? " · sous-compteurs HA fusionnés" : "";
+        setFeedback(
+          "med-feedback",
+          `Synchronisé : ${res.intervals_loaded} pas de 30 min (${res.days_fetched} j téléchargés, ${res.days_cached} j depuis le cache, ${res.api_calls} appels API)${mergeTxt}.`
+        );
+        await runSimulationNow();
+      } catch (err) {
+        setFeedback("med-feedback", err.message, true);
+      }
+    });
+
+    $("btn-med-clear").addEventListener("click", async () => {
+      try {
+        await api("/med/cache", { method: "DELETE" });
+        setFeedback("med-feedback", "Cache local MyElectricalData vidé.");
+      } catch (err) {
+        setFeedback("med-feedback", err.message, true);
+      }
+    });
+
     // Enedis CSV Upload
     $("btn-upload-csv").addEventListener("click", async () => {
       const file = $("inp-enedis-csv").files[0];
@@ -1046,7 +1090,10 @@
       fd.append("file", file);
       try {
         const res = await api("/data/import-enedis", { method: "POST", body: fd });
-        setFeedback("csv-feedback", `Import réussi : ${res.hours_loaded} heures chargées.`);
+        setFeedback(
+          "csv-feedback",
+          `Import réussi : ${res.hours_loaded} intervalles (pas ${res.step_minutes || 60} min) chargés.`
+        );
         await runSimulationNow();
       } catch (err) {
         setFeedback("csv-feedback", err.message, true);

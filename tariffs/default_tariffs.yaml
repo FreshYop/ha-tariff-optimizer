@@ -36,6 +36,22 @@ tariffs:
       hp: 0.2146
       hc: 0.1696
 
+  - id: edf_bleu_hphc_demi_heure
+    name: "EDF Tarif Bleu — HP/HC Décalées (22h30–06h30)"
+    provider: "EDF"
+    type: tou
+    description: "Créneau HC en demi-heure (précision optimale avec courbe 30 min Linky / MyElectricalData)."
+    subscriptions_annual:
+      6: 169.32
+      9: 215.16
+      12: 259.68
+      15: 301.20
+    hc_hours: [23, 0, 1, 2, 3, 4, 5, 6]
+    hc_windows: ["22:30-06:30"]
+    rates:
+      hp: 0.2146
+      hc: 0.1696
+
   - id: edf_bleu_hphc_meridien
     name: "EDF Tarif Bleu — HP/HC Méridiennes (02h–07h & 14h–17h)"
     provider: "EDF"

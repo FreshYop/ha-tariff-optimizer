@@ -33,6 +33,10 @@ options:
   hc_start_hour: 22
   hc_end_hour: 6
   publish_ha_sensors: false
+  med_prm: ""
+  med_token: ""
+  med_include_production: true
+  med_merge_ha_submeters: true
 schema:
   grid_import_entity: str
   grid_export_entity: str?
@@ -47,3 +51,7 @@ schema:
   hc_start_hour: "int(0,23)"
   hc_end_hour: "int(0,23)"
   publish_ha_sensors: bool
+  med_prm: str?
+  med_token: password?
+  med_include_production: bool
+  med_merge_ha_submeters: bool
