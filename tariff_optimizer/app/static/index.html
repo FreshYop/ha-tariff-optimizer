@@ -29,6 +29,7 @@
       <nav class="tab-nav" role="tablist" aria-label="Navigation principale">
         <button class="tab-btn active" role="tab" aria-selected="true" data-tab="compare" id="tab-compare">Comparateur &amp; What-If</button>
         <button class="tab-btn" role="tab" aria-selected="false" data-tab="solar" id="tab-solar">Solaire &amp; Batterie</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-tab="advisor" id="tab-advisor">Suggestions intelligentes</button>
         <button class="tab-btn" role="tab" aria-selected="false" data-tab="appliances" id="tab-appliances">Postes &amp; Veilles</button>
         <button class="tab-btn" role="tab" aria-selected="false" data-tab="kva" id="tab-kva">Puissance kVA</button>
         <button class="tab-btn" role="tab" aria-selected="false" data-tab="settings" id="tab-settings">Sources HA &amp; Tarifs YAML</button>
@@ -346,7 +347,7 @@
                 <label class="field-label" for="inp-sol-south">Ajout orientation <strong>Sud (180°)</strong></label>
                 <span class="mono slider-val" id="val-sol-south">0,0 kWc</span>
               </div>
-              <input type="range" id="inp-sol-south" min="0" max="10" step="0.2" value="0" class="slider" />
+              <input type="range" id="inp-sol-south" min="0" max="10" step="0.05" value="0" class="slider" />
               <p class="field-hint">Pic à midi solaire (~13h–14h) · meilleur rendement annuel brut.</p>
             </div>
 
@@ -355,7 +356,7 @@
                 <label class="field-label" for="inp-sol-east">Ajout orientation <strong>Est (90°)</strong></label>
                 <span class="mono slider-val" id="val-sol-east">0,0 kWc</span>
               </div>
-              <input type="range" id="inp-sol-east" min="0" max="10" step="0.2" value="0" class="slider" />
+              <input type="range" id="inp-sol-east" min="0" max="10" step="0.05" value="0" class="slider" />
               <p class="field-hint">Pic matinal (~10h–11h) · couvre le réveil et le matin.</p>
             </div>
 
@@ -364,7 +365,7 @@
                 <label class="field-label" for="inp-sol-west">Ajout orientation <strong>Ouest (270°)</strong></label>
                 <span class="mono slider-val" id="val-sol-west">0,0 kWc</span>
               </div>
-              <input type="range" id="inp-sol-west" min="0" max="10" step="0.2" value="0" class="slider" />
+              <input type="range" id="inp-sol-west" min="0" max="10" step="0.05" value="0" class="slider" />
               <p class="field-hint">Pic fin d'après-midi (~15h–18h) · couvre le retour à la maison.</p>
             </div>
           </div>
@@ -499,7 +500,7 @@
               <label class="field-label" for="inp-battery">Capacité utile de la batterie</label>
               <span class="mono slider-val" id="val-battery">0 kWh</span>
             </div>
-            <input type="range" id="inp-battery" min="0" max="30" step="1" value="0" class="slider" />
+            <input type="range" id="inp-battery" min="0" max="30" step="0.1" value="0" class="slider" />
           </div>
 
           <div class="control-row-3">
@@ -645,7 +646,210 @@
         </div>
       </section>
 
-      <!-- TAB 3: APPLIANCES & BASELOAD -->
+      <!-- TAB 3: SMART ADVISOR & MARKET BENCHMARKS -->
+      <section class="tab-panel" id="panel-advisor" role="tabpanel">
+        <!-- Constraints & Pricing Configuration -->
+        <section class="panel" style="margin-bottom: 16px;">
+          <div class="panel-header">
+            <div>
+              <h2>Optimiseur mathématique &amp; Suggestions intelligentes</h2>
+              <p class="panel-sub">Simule l'ensemble des combinaisons (Forfaits × Panneaux × Orientations × Batteries) sur votre historique réel et prouve les meilleurs compromis Pareto-optimaux</p>
+            </div>
+            <button type="button" class="btn btn-primary" id="btn-run-advisor">Calculer l'optimum</button>
+          </div>
+
+          <div class="advisor-toggles-grid">
+            <label class="advisor-toggle-card" for="chk-adv-tariff">
+              <div class="advisor-toggle-head">
+                <input type="checkbox" id="chk-adv-tariff" checked />
+                <strong>Changer d'abonnement</strong>
+              </div>
+              <span class="advisor-toggle-desc">Autoriser la bascule vers EDF Tempo, HP/HC, Zen Flex, Primeo, Alpiq, etc. (0 €)</span>
+            </label>
+
+            <label class="advisor-toggle-card" for="chk-adv-solar">
+              <div class="advisor-toggle-head">
+                <input type="checkbox" id="chk-adv-solar" checked />
+                <strong>Ajouter des panneaux solaires</strong>
+              </div>
+              <span class="advisor-toggle-desc">Tester 1 à 6 kWc en 100 % Sud, 50/50 Est-Ouest, 100 % Ouest et hybride</span>
+            </label>
+
+            <label class="advisor-toggle-card" for="chk-adv-battery">
+              <div class="advisor-toggle-head">
+                <input type="checkbox" id="chk-adv-battery" checked />
+                <strong>Acheter une batterie solaire</strong>
+              </div>
+              <span class="advisor-toggle-desc">Tester 2 à 15 kWh (Marstek Venus, Zendure, Hoymiles, Deye) sur surplus solaire</span>
+            </label>
+          </div>
+
+          <div class="advisor-params-grid">
+            <div>
+              <label class="field-label" for="sel-adv-tier">Grille tarifaire matériel</label>
+              <select id="sel-adv-tier" class="select-input">
+                <option value="bons_plans">Bons plans (Dealabs / Promos FR)</option>
+                <option value="marche_fr">Marché France (Solarchoc / MaterFrance / UpWatt)</option>
+                <option value="pose_pro">Pose Pro RGE clé en main</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label" for="sel-adv-max-solar">Extension PV max autorisée</label>
+              <select id="sel-adv-max-solar" class="select-input">
+                <option value="1.6">Jusqu'à 1,6 kWc (3–4 panneaux)</option>
+                <option value="2.0">Jusqu'à 2,0 kWc (4 panneaux)</option>
+                <option value="3.0" selected>Jusqu'à 3,0 kWc (6 panneaux)</option>
+                <option value="4.0">Jusqu'à 4,0 kWc (8 panneaux)</option>
+                <option value="6.0">Jusqu'à 6,0 kWc (12 panneaux)</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label" for="inp-adv-budget">Budget max (€, 0 = libre)</label>
+              <input type="number" id="inp-adv-budget" class="text-input mono" value="0" min="0" max="30000" step="250" />
+            </div>
+            <div>
+              <label class="field-label" for="sel-adv-horizon">Horizon de rentabilité</label>
+              <select id="sel-adv-horizon" class="select-input">
+                <option value="5">5 ans (court terme)</option>
+                <option value="10" selected>10 ans (standard)</option>
+                <option value="15">15 ans (long terme)</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label" for="inp-adv-discount">Taux d'actualisation (%/an)</label>
+              <input type="number" id="inp-adv-discount" class="text-input mono" value="3.0" min="0" max="10" step="0.5" />
+            </div>
+            <div class="advisor-inline-check">
+              <label class="checkbox-label" style="margin-top: 22px;">
+                <input type="checkbox" id="chk-adv-arbitrage" />
+                <span>Arbitrage batterie HC (Tempo/HC)</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="advisor-status-row">
+            <span class="field-hint" id="adv-summary-line">Cliquez sur « Calculer l'optimum » ou ouvrez cet onglet pour analyser vos données réelles.</span>
+            <span class="field-feedback" id="adv-feedback"></span>
+          </div>
+        </section>
+
+        <!-- Recommended Strategies Cards -->
+        <div id="adv-recommendations-grid" class="advisor-rec-grid"></div>
+
+        <!-- Mathematical Insights on Rejected Levers -->
+        <section class="panel hidden" id="adv-insights-panel" style="margin-bottom: 16px;">
+          <div class="panel-header" style="margin-bottom: 8px;">
+            <div>
+              <h2>Arbitrages scientifiques &amp; options écartées</h2>
+              <p class="panel-sub">Pourquoi l'optimiseur a retenu ou écarté certains leviers sur votre profil de consommation</p>
+            </div>
+          </div>
+          <ul id="adv-insights-list" class="advisor-proof-list"></ul>
+        </section>
+
+        <!-- Pareto Frontier Chart + Top Scenarios Table -->
+        <div class="two-col-grid" style="margin-bottom: 16px;">
+          <section class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>Frontière de Pareto : Investissement vs VAN</h2>
+                <p class="panel-sub">Chaque point est une combinaison simulée heure par heure · la courbe verte relie les solutions mathématiquement non-dominées</p>
+              </div>
+              <div class="chart-legend" id="adv-pareto-legend"></div>
+            </div>
+            <div class="chart-box" id="chart-adv-pareto"></div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>Hypothèses &amp; rigueur du modèle</h2>
+                <p class="panel-sub">Toutes les formules financières et physiques utilisées pour démontrer chaque recommandation</p>
+              </div>
+            </div>
+            <ul id="adv-assumptions-list" class="advisor-proof-list"></ul>
+          </section>
+        </div>
+
+        <!-- Pareto Frontier Table -->
+        <section class="panel" style="margin-bottom: 16px;">
+          <div class="panel-header">
+            <div>
+              <h2>Tableau des compromis Pareto-optimaux</h2>
+              <p class="panel-sub">Décomposition algébrique exacte (Forfait + Solaire + Batterie + Synergie = Gain total) et rentabilité marginale du matériel</p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Scénario</th>
+                  <th class="num">Investissement</th>
+                  <th class="num">Facture/an</th>
+                  <th class="num">Gain/an</th>
+                  <th class="num">Δ Forfait / PV / Bat.</th>
+                  <th class="num">ROI matériel</th>
+                  <th class="num">TRI</th>
+                  <th class="num">VAN</th>
+                  <th class="num">Autoprod.</th>
+                  <th class="num">Action</th>
+                </tr>
+              </thead>
+              <tbody id="adv-pareto-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- Verified French Market Price Reference Base -->
+        <section class="panel">
+          <div class="panel-header">
+            <div>
+              <h2>Base de référence des prix France (Dealabs · Solarchoc · MaterFrance · UpWatt)</h2>
+              <p class="panel-sub" id="adv-catalog-subtitle">Tarifs relevés et vérifiés servant de base aux calculs de rentabilité</p>
+            </div>
+          </div>
+
+          <div class="advisor-watch-links" id="adv-watch-links"></div>
+
+          <div class="two-col-grid" style="margin-top: 14px;">
+            <div>
+              <h3 class="sub-section-title">Kits panneaux solaires (micro-onduleurs inclus)</h3>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Format &amp; références</th>
+                      <th class="num">Bon plan</th>
+                      <th class="num">Marché FR</th>
+                      <th class="num">Pose Pro</th>
+                    </tr>
+                  </thead>
+                  <tbody id="adv-catalog-solar-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div>
+              <h3 class="sub-section-title">Batteries solaires LiFePO₄ (AC Plug&amp;Play / 48V)</h3>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Capacité &amp; références</th>
+                      <th class="num">Bon plan</th>
+                      <th class="num">Marché FR</th>
+                      <th class="num">Pose Pro</th>
+                    </tr>
+                  </thead>
+                  <tbody id="adv-catalog-battery-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+      </section>
+
+      <!-- TAB 4: APPLIANCES & BASELOAD -->
       <section class="tab-panel" id="panel-appliances" role="tabpanel">
         <div class="two-col-grid">
           <section class="panel">

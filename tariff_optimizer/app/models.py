@@ -409,3 +409,105 @@ class SimulationResponse(BaseModel):
     battery_analysis: Optional[BatteryAnalysis] = None
     anomaly_analysis: Optional[AnomalyAnalysis] = None
     solar_analysis: Optional[SolarProductionAnalysis] = None
+
+
+class AdvisorRequest(BaseModel):
+    allow_tariff_change: bool = True
+    allow_solar_addition: bool = True
+    allow_battery_purchase: bool = True
+    allow_battery_grid_arbitrage: bool = False
+    max_solar_kwp: float = Field(default=3.0, ge=0.0, le=6.0)
+    max_budget_eur: float = Field(default=0.0, ge=0.0, le=50000.0)
+    price_tier: Literal["bons_plans", "marche_fr", "pose_pro"] = "bons_plans"
+    horizon_years: int = Field(default=10, ge=5, le=25)
+    discount_rate_pct: float = Field(default=3.0, ge=0.0, le=12.0)
+    elec_inflation_pct: float = Field(default=2.0, ge=0.0, le=8.0)
+    base_params: WhatIfParams = Field(default_factory=WhatIfParams)
+
+
+class SavingsDecomposition(BaseModel):
+    tariff_effect_eur: float
+    solar_effect_eur: float
+    battery_effect_eur: float
+    synergy_effect_eur: float
+    total_annual_savings_eur: float
+
+
+class AdvisorScenario(BaseModel):
+    id: str
+    label: str
+    tariff_id: str
+    tariff_name: str
+    tariff_provider: str
+    tariff_changed: bool
+    solar_south_kwp: float = 0.0
+    solar_east_kwp: float = 0.0
+    solar_west_kwp: float = 0.0
+    solar_total_kwp: float = 0.0
+    solar_orientation_label: str = "Aucun ajout"
+    solar_offer_label: Optional[str] = None
+    solar_price_eur: float = 0.0
+    battery_kwh: float = 0.0
+    battery_max_power_kw: float = 0.0
+    battery_grid_arbitrage: bool = False
+    battery_offer_label: Optional[str] = None
+    battery_price_eur: float = 0.0
+    capex_eur: float
+    annual_bill_eur: float
+    annual_savings_eur: float
+    marginal_savings_vs_zero_capex_eur: float
+    payback_years: Optional[float] = None
+    hardware_payback_years: Optional[float] = None
+    npv_eur: float
+    hardware_npv_eur: float
+    cumulative_net_cash_eur: float
+    irr_pct: Optional[float] = None
+    self_consumption_pct: float
+    autoproduction_pct: float
+    battery_surplus_capture_pct: float = 0.0
+    annual_co2_avoided_kg: float = 0.0
+    is_pareto_optimal: bool = False
+    decomposition: SavingsDecomposition
+    math_proof: List[str]
+
+
+class AdvisorRecommendation(BaseModel):
+    strategy_key: Literal["zero_capex", "best_npv", "fastest_roi", "max_autonomy_profitable"]
+    badge: str
+    title: str
+    subtitle: str
+    why_chosen: str
+    scenario: AdvisorScenario
+
+
+class AdvisorPlotPoint(BaseModel):
+    id: str
+    label: str
+    capex_eur: float
+    npv_eur: float
+    annual_savings_eur: float
+    autoproduction_pct: float
+    irr_pct: Optional[float] = None
+    is_pareto: bool
+    category: Literal["baseline", "tariff_only", "solar_only", "battery_only", "solar_battery"]
+    strategy_key: Optional[str] = None
+
+
+class AdvisorResponse(BaseModel):
+    baseline_tariff_id: str
+    baseline_tariff_name: str
+    baseline_annual_bill_eur: float
+    baseline_autoproduction_pct: float
+    baseline_self_consumption_pct: float
+    horizon_years: int
+    discount_rate_pct: float
+    elec_inflation_pct: float
+    price_tier: str
+    evaluated_combinations: int
+    pareto_count: int
+    recommendations: List[AdvisorRecommendation]
+    pareto_frontier: List[AdvisorScenario]
+    all_plot_points: List[AdvisorPlotPoint]
+    rejected_insights: List[str]
+    assumptions: List[str]
+

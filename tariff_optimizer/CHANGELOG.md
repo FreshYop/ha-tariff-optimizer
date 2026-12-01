@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.0
+- **Onglet « Suggestions intelligentes » (Optimiseur mathématique Pareto)** :
+  - **Base de référence des prix France vérifiés** (`GET /api/market-catalog`) issue des distributeurs français (**Solarchoc**, **MaterFrance**, **UpWatt**, **Marstek France**, **Zendure**) et des bons plans (**Dealabs**), déclinée en 3 grilles : **Bons plans / Promos**, **Marché France (DIY + fixations/CT)** et **Pose Pro RGE**.
+  - **Contraintes utilisateur Oui/Non** : changer d'abonnement, ajouter des panneaux solaires (puissance max 1,6 à 6 kWc, test automatique 100 % Sud / 50-50 Est-Ouest / 100 % Ouest / Hybride), acheter une batterie (2 à 15 kWh, avec ou sans arbitrage HC), budget max (€), horizon (5 / 10 / 15 ans) et taux d'actualisation.
+  - **Démonstration mathématique & frontière de Pareto** (`POST /api/advisor`) : simulation exacte heure par heure de l'ensemble des combinaisons, décomposition algébrique exacte (`Forfait + Panneaux + Batterie + Synergie = Gain total`), calcul de la **VAN actualisée** (avec dégradation physique PV −0,5 %/an et batterie −1,5 %/an), du **TRI matériel (%)** et du **ROI marginal** (interdisant à un changement de forfait gratuit ou à du PV de masquer une batterie déficitaire), graphique SVG de la **frontière de Pareto** et bouton **Appliquer →** en 1 clic.
+
 ## 1.3.2
 - **Charge & décharge batterie sur la courbe solaire 24 h** : la courbe « Courbe solaire & batterie 24 h vs Consommation foyer » affiche désormais directement les flux horaires de la batterie lorsqu'une batterie est simulée :
   - **Décharge batterie** empilée au-dessus de l'axe 0 (en vert) avec la production solaire pour visualiser la couverture réelle de la courbe noire `Conso maison` le soir et la nuit.
