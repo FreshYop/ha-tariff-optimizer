@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.0
+- **Onglet unifié « Solaire & Batterie »** : la simulation de batterie est désormais intégrée dans le panneau solaire (Étape 1 : panneaux existants → Étape 2 : extension +Sud/+Est/+Ouest → Étape 3 : batterie sur surplus solaire), allégeant la navigation à 5 onglets et le panneau What-If.
+- **Calcul exact sur le surplus solaire & bilan combiné** :
+  - Affichage du **taux de capture du surplus solaire (`%`)** par la batterie (`kWh chargés solaire / kWh de surplus dispo`).
+  - Prise en compte réelle de la batterie dans les taux globaux d'**autoconsommation** et d'**autoproduction** (Avant → Après).
+  - Réglage de la **puissance max charge/décharge (kW)** et ajout d'un preset **2 kWh Plug&Play (1 100 € · 0,8 kW)**.
+  - **Bandeau Bilan combiné Panneaux + Batterie** (investissement total, gain net combiné sans double comptage et ROI global).
+
 ## 1.2.3
 - **MyElectricalData / Linky fiabilisé** : support du cache passerelle `/cache/` activé par défaut (quota porté de 50 à 500 appels/jour, indispensable pour synchroniser 365 jours), suivi des redirections HTTP, nettoyage automatique d'un préfixe `Bearer `, sauvegarde incrémentale du cache même en cas d'interruption, et remontée du détail d'erreur exact renvoyé par l'API.
 - **Guide & testeur de token intégré** : ajout du bouton **Tester le token** (`/valid_access/{prm}/`) et d'un guide pas-à-pas avec les liens officiels (`myelectricaldata.fr`, espace client Enedis, documentation et codes d'erreur).

@@ -247,7 +247,10 @@ class BatteryAnalysis(BaseModel):
     purchase_price_eur: float
     lifespan_years: int
     roundtrip_eff: float
+    max_power_kw: float = 3.0
     grid_arbitrage_enabled: bool
+    available_solar_surplus_kwh: float = 0.0
+    solar_surplus_capture_pct: float = 0.0
     total_charged_solar_kwh: float
     total_charged_grid_kwh: float
     total_discharged_kwh: float
@@ -376,6 +379,11 @@ class SolarProductionAnalysis(BaseModel):
     payback_years: Optional[float] = None
     lcoe_eur_per_kwh: Optional[float] = None
     net_profit_over_lifespan_eur: float
+    battery_solar_charged_kwh: float = 0.0
+    battery_discharged_kwh: float = 0.0
+    combined_investment_eur: float = 0.0
+    combined_annual_net_savings_eur: float = 0.0
+    combined_payback_years: Optional[float] = None
     hourly_curve: List[SolarHourlyCurvePoint]
     monthly_curve: List[SolarMonthlyCurvePoint]
     orientation_comparison: List[SolarOrientationScenario]

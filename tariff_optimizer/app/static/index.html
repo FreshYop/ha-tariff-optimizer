@@ -28,8 +28,7 @@
 
       <nav class="tab-nav" role="tablist" aria-label="Navigation principale">
         <button class="tab-btn active" role="tab" aria-selected="true" data-tab="compare" id="tab-compare">Comparateur &amp; What-If</button>
-        <button class="tab-btn" role="tab" aria-selected="false" data-tab="solar" id="tab-solar">Solaire &amp; Extension</button>
-        <button class="tab-btn" role="tab" aria-selected="false" data-tab="battery" id="tab-battery">Batterie &amp; Amortissement</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-tab="solar" id="tab-solar">Solaire &amp; Batterie</button>
         <button class="tab-btn" role="tab" aria-selected="false" data-tab="appliances" id="tab-appliances">Postes &amp; Veilles</button>
         <button class="tab-btn" role="tab" aria-selected="false" data-tab="kva" id="tab-kva">Puissance kVA</button>
         <button class="tab-btn" role="tab" aria-selected="false" data-tab="settings" id="tab-settings">Sources HA &amp; Tarifs YAML</button>
@@ -180,50 +179,19 @@
             </div>
 
             <hr class="divider" />
-            <p class="section-kicker">Simulation achat batterie</p>
-
-            <div class="control-group">
-              <div class="slider-header">
-                <label class="field-label" for="inp-battery">Capacité batterie</label>
-                <span class="mono slider-val" id="val-battery">0 kWh</span>
-              </div>
-              <input type="range" id="inp-battery" min="0" max="30" step="1" value="0" class="slider" />
-              <div class="control-row-2" style="margin-top: 8px;">
-                <div>
-                  <label class="field-label" for="inp-battery-price">Prix d'achat (€)</label>
-                  <input type="number" id="inp-battery-price" min="0" max="50000" step="100" value="4500" class="text-input mono" />
-                </div>
-                <div>
-                  <label class="field-label" for="inp-battery-life">Durée de vie (ans)</label>
-                  <input type="number" id="inp-battery-life" min="3" max="25" step="1" value="12" class="text-input mono" />
-                </div>
-              </div>
-              <label class="checkbox-row" for="inp-battery-arb">
-                <input type="checkbox" id="inp-battery-arb" />
-                <span>Arbitrage réseau HC → HP / Jours Rouges</span>
-              </label>
-              <div id="battery-mini-roi" class="battery-mini-roi hidden">
-                <div class="battery-mini-roi-line">
-                  <span id="battery-roi-summary">—</span>
-                  <button type="button" class="btn-text" id="btn-goto-battery">Détails →</button>
-                </div>
-              </div>
-              <p class="field-hint" id="battery-feedback">Rendement A/R 90 %, puissance max 3 kW.</p>
-            </div>
-
-            <hr class="divider" />
-            <p class="section-kicker">Extension panneaux solaires</p>
+            <p class="section-kicker">Solaire &amp; Batterie (surplus PV)</p>
             <div class="control-group" style="margin-bottom: 0;">
               <div id="solar-mini-roi" class="battery-mini-roi hidden">
                 <div class="battery-mini-roi-line">
                   <span id="solar-roi-summary">—</span>
-                  <button type="button" class="btn-text" id="btn-goto-solar">Détails →</button>
+                  <button type="button" class="btn-text" id="btn-goto-solar">Modifier →</button>
                 </div>
               </div>
               <div class="battery-mini-roi-line" id="solar-mini-cta" style="margin-top: 4px;">
-                <span class="field-hint" style="margin: 0;">Simuler +Sud / +Est / +Ouest</span>
+                <span class="field-hint" style="margin: 0;">Panneaux (+Sud/+Est/+Ouest) &amp; Batterie</span>
                 <button type="button" class="btn-text" id="btn-goto-solar-cta">Configurer →</button>
               </div>
+              <p class="field-hint" id="battery-feedback" style="margin-top: 6px;">Configurez votre extension solaire et votre batterie dans l'onglet Solaire &amp; Batterie.</p>
             </div>
           </aside>
 
@@ -509,40 +477,72 @@
             </table>
           </div>
         </section>
-      </section>
 
-      <!-- TAB 3: BATTERY & AMORTIZATION -->
-      <section class="tab-panel" id="panel-battery" role="tabpanel">
-        <!-- Empty state when capacity == 0 -->
-        <div class="panel battery-empty" id="battery-empty-state">
-          <h2>Simuler l'achat d'une batterie domestique</h2>
-          <p class="panel-sub" style="margin-bottom: 16px;">Définissez une capacité et un prix d'achat dans le panneau What-If ou testez l'un des scénarios courants ci-dessous pour visualiser son utilisation au quotidien et son amortissement réel (manque à gagner revente OA inclus).</p>
-          <div class="btn-row">
-            <button type="button" class="btn btn-secondary bat-preset-btn" data-cap="5" data-price="2800">5 kWh · 2 800 €</button>
-            <button type="button" class="btn btn-primary bat-preset-btn" data-cap="10" data-price="4800">10 kWh · 4 800 €</button>
-            <button type="button" class="btn btn-secondary bat-preset-btn" data-cap="15" data-price="6800">15 kWh · 6 800 €</button>
+        <!-- STEP 3: BATTERY SIMULATION ON SOLAR SURPLUS -->
+        <section class="panel" id="solar-battery-section">
+          <div class="panel-header">
+            <div>
+              <h2>3. Simuler une batterie domestique (stockage du surplus solaire)</h2>
+              <p class="panel-sub">Charge en priorité sur votre surplus solaire réel (existant + extension ajoutée) et restitue le soir et la nuit · manque à gagner revente OA déduit</p>
+            </div>
+            <div class="btn-row">
+              <button type="button" class="btn btn-secondary bat-preset-btn" data-cap="2" data-price="1100" data-power="0.8">2 kWh Plug&amp;Play (1 100 €)</button>
+              <button type="button" class="btn btn-secondary bat-preset-btn" data-cap="5" data-price="2800" data-power="2.5">5 kWh (2 800 €)</button>
+              <button type="button" class="btn btn-primary bat-preset-btn" data-cap="10" data-price="4800" data-power="3.0">10 kWh (4 800 €)</button>
+              <button type="button" class="btn btn-secondary bat-preset-btn" data-cap="15" data-price="6800" data-power="3.0">15 kWh (6 800 €)</button>
+              <button type="button" class="btn btn-text bat-preset-btn" data-cap="0" data-price="2800" data-power="3.0">Sans batterie</button>
+            </div>
           </div>
+
+          <div class="control-group">
+            <div class="slider-header">
+              <label class="field-label" for="inp-battery">Capacité utile de la batterie</label>
+              <span class="mono slider-val" id="val-battery">0 kWh</span>
+            </div>
+            <input type="range" id="inp-battery" min="0" max="30" step="1" value="0" class="slider" />
+          </div>
+
+          <div class="control-row-3">
+            <div class="control-group" style="margin-bottom: 0;">
+              <label class="field-label" for="inp-battery-price">Prix d'achat + pose (€)</label>
+              <input type="number" id="inp-battery-price" min="0" max="50000" step="100" value="2800" class="text-input mono" />
+            </div>
+            <div class="control-group" style="margin-bottom: 0;">
+              <label class="field-label" for="inp-battery-power">Puissance max charge/décharge (kW)</label>
+              <input type="number" id="inp-battery-power" min="0.5" max="15" step="0.2" value="3.0" class="text-input mono" />
+              <p class="field-hint">Ex. 0,8 kW (plug-and-play prise) ou 3 kW (onduleur hybride).</p>
+            </div>
+            <div class="control-group" style="margin-bottom: 0;">
+              <label class="field-label" for="inp-battery-life">Durée de vie (ans)</label>
+              <input type="number" id="inp-battery-life" min="3" max="25" step="1" value="12" class="text-input mono" />
+              <p class="field-hint">Rendement aller/retour 90 % pris en compte.</p>
+            </div>
+          </div>
+
+          <label class="checkbox-row" for="inp-battery-arb" style="margin-top: 12px;">
+            <input type="checkbox" id="inp-battery-arb" />
+            <span>Option avancée : autoriser aussi l'arbitrage réseau HC → HP / Jours Rouges (sinon charge 100 % sur votre surplus solaire uniquement)</span>
+          </label>
+        </section>
+
+        <!-- Combined PV Extension + Battery Banner (visible when both PV extension & battery are active) -->
+        <div id="solar-bat-combined-banner" class="info-banner hidden" role="status" style="background: #e7f5f0; border-color: #c3e6da;">
+          <span id="solar-bat-combined-text">—</span>
         </div>
 
-        <!-- Active battery analysis -->
+        <!-- Active battery analysis (visible when capacity > 0) -->
         <div id="battery-active-content" class="hidden">
-          <!-- Inline Quick Controls Strip -->
           <div class="panel battery-toolbar">
             <div class="battery-toolbar-info">
               <strong id="bat-hdr-title">—</strong>
               <span class="panel-sub" id="bat-hdr-sub">—</span>
-            </div>
-            <div class="btn-row">
-              <button type="button" class="btn btn-secondary bat-preset-btn" data-cap="5" data-price="2800">5 kWh (2,8 k€)</button>
-              <button type="button" class="btn btn-secondary bat-preset-btn" data-cap="10" data-price="4800">10 kWh (4,8 k€)</button>
-              <button type="button" class="btn btn-secondary bat-preset-btn" data-cap="15" data-price="6800">15 kWh (6,8 k€)</button>
             </div>
           </div>
 
           <!-- Battery KPI Strip -->
           <div class="kpi-strip">
             <article class="kpi-tile kpi-highlight">
-              <span class="kpi-label">Temps d'amortissement (ROI)</span>
+              <span class="kpi-label">Temps d'amortissement batterie (ROI)</span>
               <div class="kpi-value-row">
                 <strong class="kpi-value mono" id="bat-kpi-payback">—</strong>
               </div>
@@ -550,7 +550,7 @@
             </article>
 
             <article class="kpi-tile">
-              <span class="kpi-label">Gain net réel / an</span>
+              <span class="kpi-label">Gain net batterie / an</span>
               <div class="kpi-value-row">
                 <strong class="kpi-value mono text-emerald" id="bat-kpi-savings">—</strong>
               </div>
@@ -558,15 +558,15 @@
             </article>
 
             <article class="kpi-tile">
-              <span class="kpi-label">Coût du kWh stocké (LCOS)</span>
+              <span class="kpi-label">Surplus solaire capté &amp; LCOS</span>
               <div class="kpi-value-row">
-                <strong class="kpi-value mono" id="bat-kpi-lcos">—</strong>
+                <strong class="kpi-value mono text-emerald" id="bat-kpi-capture">—</strong>
               </div>
-              <span class="kpi-sub" id="bat-kpi-profit">—</span>
+              <span class="kpi-sub" id="bat-kpi-lcos-profit">—</span>
             </article>
 
             <article class="kpi-tile">
-              <span class="kpi-label">Utilisation &amp; Cycles / an</span>
+              <span class="kpi-label">Cycles / an &amp; Autoproduction</span>
               <div class="kpi-value-row">
                 <strong class="kpi-value mono" id="bat-kpi-cycles">—</strong>
               </div>
@@ -579,8 +579,8 @@
             <section class="panel">
               <div class="panel-header">
                 <div>
-                  <h2>Cycle quotidien moyen (24 h)</h2>
-                  <p class="panel-sub">Charge solaire / réseau, décharge et courbe du niveau de charge moyen (SOC %)</p>
+                  <h2>Cycle quotidien moyen batterie (24 h)</h2>
+                  <p class="panel-sub">Charge depuis le surplus solaire, décharge soirée/nuit et niveau de charge moyen (SOC %)</p>
                 </div>
                 <div class="chart-legend" id="bat-hourly-legend"></div>
               </div>
@@ -590,7 +590,7 @@
             <section class="panel">
               <div class="panel-header">
                 <div>
-                  <h2>Utilisation &amp; économies mois par mois</h2>
+                  <h2>Stockage &amp; économies batterie mois par mois</h2>
                   <p class="panel-sub">Énergie restituée (kWh) et gain net (€) selon la saisonnalité solaire</p>
                 </div>
                 <div class="chart-legend" id="bat-monthly-legend"></div>
@@ -603,7 +603,7 @@
           <section class="panel">
             <div class="panel-header">
               <div>
-                <h2>Utilisation au quotidien sur l'année (365 jours)</h2>
+                <h2>Utilisation batterie au quotidien sur l'année (365 jours)</h2>
                 <p class="panel-sub">Chaque barre représente l'énergie restituée (en % de la capacité batterie) jour par jour · survolez pour voir SOC min/max et kWh</p>
               </div>
               <div class="chart-legend">
@@ -620,7 +620,7 @@
             <div class="panel-header">
               <div>
                 <h2>Rentabilité de cette batterie selon l'offre choisie</h2>
-                <p class="panel-sub">La rentabilité d'une batterie dépend fortement de l'écart entre le prix du kWh soutiré et la revente OA</p>
+                <p class="panel-sub">La rentabilité d'une batterie dépend directement de l'écart entre le prix du kWh soutiré et la revente OA</p>
               </div>
             </div>
             <div class="table-wrap">
@@ -645,7 +645,7 @@
         </div>
       </section>
 
-      <!-- TAB 3: APPLIANCES & SOLAR -->
+      <!-- TAB 3: APPLIANCES & BASELOAD -->
       <section class="tab-panel" id="panel-appliances" role="tabpanel">
         <div class="two-col-grid">
           <section class="panel">
