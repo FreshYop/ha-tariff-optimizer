@@ -64,7 +64,7 @@ state = AppState()
 
 app = FastAPI(
     title="Home Assistant Tariff Optimizer",
-    version="1.4.0",
+    version="1.4.1",
     description="Comparateur rétrospectif d'abonnements électriques & simulateur What-If pour Home Assistant.",
 )
 

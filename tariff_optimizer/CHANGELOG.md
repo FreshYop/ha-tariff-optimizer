@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.4.1
+- **Documentation & lexique financier intégrés (VAN, TRI, ROI matériel, Pareto, LCOE/LCOS)** : ajout d'une explication détaillée avec formule et exemples dans la documentation Home Assistant (`DOCS.md`), dans le `README.md` et directement dans un lexique dépliable au sein de l'onglet **Suggestions intelligentes**.
+
 ## 1.4.0
 - **Onglet « Suggestions intelligentes » (Optimiseur mathématique Pareto)** :
   - **Base de référence des prix France vérifiés** (`GET /api/market-catalog`) issue des distributeurs français (**Solarchoc**, **MaterFrance**, **UpWatt**, **Marstek France**, **Zendure**) et des bons plans (**Dealabs**), déclinée en 3 grilles : **Bons plans / Promos**, **Marché France (DIY + fixations/CT)** et **Pose Pro RGE**.
