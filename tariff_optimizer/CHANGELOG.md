@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.1
+- **Cache-busting automatique des assets statiques (`app.js` / `styles.css`)** : injection d'un hash SHA-256 (`?v=<hash>`) dans `index.html` et en-tête `Cache-Control: no-store` sur `/` pour éviter qu'une ancienne version d'`app.js` en cache navigateur (ex. sous Home Assistant Ingress après mise à jour) ne s'exécute sur le nouveau HTML (`Cannot read properties of null (reading 'addEventListener')`).
+- **Tests d'intégrité frontend renforcés** : vérification de tous les IDs dynamiques (`reactiveIds`, `ENERGY_SELECT_SPECS`, `setFeedback`), test HTTP du cache-busting, et exécution réelle de l'initialisation `app.js` contre le DOM d'`index.html`.
+
 ## 1.3.0
 - **Onglet unifié « Solaire & Batterie »** : la simulation de batterie est désormais intégrée dans le panneau solaire (Étape 1 : panneaux existants → Étape 2 : extension +Sud/+Est/+Ouest → Étape 3 : batterie sur surplus solaire), allégeant la navigation à 5 onglets et le panneau What-If.
 - **Calcul exact sur le surplus solaire & bilan combiné** :
