@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.2
+- **Charge & décharge batterie sur la courbe solaire 24 h** : la courbe « Courbe solaire & batterie 24 h vs Consommation foyer » affiche désormais directement les flux horaires de la batterie lorsqu'une batterie est simulée :
+  - **Décharge batterie** empilée au-dessus de l'axe 0 (en vert) avec la production solaire pour visualiser la couverture réelle de la courbe noire `Conso maison` le soir et la nuit.
+  - **Charge batterie sur surplus solaire** (en cyan, + éventuelle charge réseau HC en bleu si arbitrage actif) tracée sous l'axe 0 aux heures de surplus, avec infobulles détaillées incluant le niveau de charge moyen (SOC %).
+
 ## 1.3.1
 - **Cache-busting automatique des assets statiques (`app.js` / `styles.css`)** : injection d'un hash SHA-256 (`?v=<hash>`) dans `index.html` et en-tête `Cache-Control: no-store` sur `/` pour éviter qu'une ancienne version d'`app.js` en cache navigateur (ex. sous Home Assistant Ingress après mise à jour) ne s'exécute sur le nouveau HTML (`Cannot read properties of null (reading 'addEventListener')`).
 - **Tests d'intégrité frontend renforcés** : vérification de tous les IDs dynamiques (`reactiveIds`, `ENERGY_SELECT_SPECS`, `setFeedback`), test HTTP du cache-busting, et exécution réelle de l'initialisation `app.js` contre le DOM d'`index.html`.

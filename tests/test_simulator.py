@@ -815,6 +815,17 @@ def test_battery_solar_surplus_capture_and_combined_pv_roi():
     assert bat_only.solar_analysis.new_self_consumption_rate_pct > no_bat.solar_analysis.existing_self_consumption_rate_pct
     assert bat_only.solar_analysis.new_autoproduction_rate_pct > no_bat.solar_analysis.existing_autoproduction_rate_pct
 
+    # Hourly 24h solar curve must reflect battery flows only when a battery is active
+    assert no_bat.solar_analysis is not None
+    assert all(
+        p.battery_charge_solar_kwh == 0.0 and p.battery_discharge_kwh == 0.0
+        for p in no_bat.solar_analysis.hourly_curve
+    )
+    assert len(bat_only.solar_analysis.hourly_curve) == 24
+    assert sum(p.battery_charge_solar_kwh for p in bat_only.solar_analysis.hourly_curve) > 0.0
+    assert sum(p.battery_discharge_kwh for p in bat_only.solar_analysis.hourly_curve) > 0.0
+    assert max(p.battery_soc_pct for p in bat_only.solar_analysis.hourly_curve) > 0.0
+
     # 2. Combined PV extension + Battery computes exact combined investment & ROI without double counting
     combined = run_simulation(
         records,
