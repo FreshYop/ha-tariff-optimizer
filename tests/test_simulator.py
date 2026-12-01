@@ -668,12 +668,16 @@ def test_frontend_html_ids_and_tooltip_bindings():
     js_feedback_ids = set(re.findall(r'setFeedback\("([^"]+)"', js))
     js_spec_ids = set(re.findall(r'\{\s*id:\s*"([^"]+)"', js))
 
-    # Extract all string literals inside reactiveIds = [ ... ]
+    # Extract all string literals inside reactiveIds = [ ... ] and advisorReactiveIds = [ ... ]
     reactive_match = re.search(r"const\s+reactiveIds\s*=\s*\[(.*?)\];", js, re.DOTALL)
     assert reactive_match is not None
     js_reactive_ids = set(re.findall(r'"([^"]+)"', reactive_match.group(1)))
 
-    all_js_ids = js_direct_ids | js_feedback_ids | js_spec_ids | js_reactive_ids
+    adv_reactive_match = re.search(r"const\s+advisorReactiveIds\s*=\s*\[(.*?)\];", js, re.DOTALL)
+    assert adv_reactive_match is not None
+    js_adv_reactive_ids = set(re.findall(r'"([^"]+)"', adv_reactive_match.group(1)))
+
+    all_js_ids = js_direct_ids | js_feedback_ids | js_spec_ids | js_reactive_ids | js_adv_reactive_ids
     assert all_js_ids - html_ids == set(), f"Missing HTML IDs referenced in app.js: {sorted(all_js_ids - html_ids)}"
     assert "attachTooltip(" not in js
     assert "function bindTooltips(" in js
@@ -845,6 +849,289 @@ def test_battery_solar_surplus_capture_and_combined_pv_roi():
     assert combined.solar_analysis.combined_annual_net_savings_eur > bat_only.battery_analysis.annual_net_savings_eur
     assert combined.solar_analysis.combined_payback_years is not None
     assert combined.solar_analysis.combined_payback_years > 0
+
+
+def test_advisor_exact_billing_parity_with_simulator():
+    from app.advisor import run_smart_advisor
+    from app.market_catalog import BATTERY_MARKET_OFFERS
+    from app.models import AdvisorRequest
+
+    tariffs = _default_tariffs()
+    records = generate_realistic_demo_dataset(days=90, seed=11)
+    unique_days = len({r.timestamp.date().isoformat() for r in records})
+    annual_scale = 365.0 / unique_days
+    bat_eff_by_kwh = {b.capacity_kwh: b.roundtrip_eff for b in BATTERY_MARKET_OFFERS}
+
+    for solar_mode, arb in (("none", False), ("oa_sell", False), ("virtual_battery", False), ("none", True)):
+        req = AdvisorRequest(
+            allow_tariff_change=True,
+            allow_solar_addition=True,
+            allow_battery_purchase=True,
+            allow_battery_grid_arbitrage=arb,
+            max_solar_kwp=2.0,
+            price_tier="bons_plans",
+            base_params=WhatIfParams(solar_mode=solar_mode),
+        )
+        res = run_smart_advisor(records, tariffs, req)
+        assert res.evaluated_combinations > 20
+
+        # Check exact billing parity against run_simulation on every recommended scenario
+        for rec in res.recommendations:
+            sc = rec.scenario
+            sim = run_simulation(
+                records,
+                tariffs,
+                WhatIfParams(
+                    current_tariff_id=sc.tariff_id,
+                    solar_mode=solar_mode,
+                    solar_add_south_kwp=sc.solar_south_kwp,
+                    solar_add_east_kwp=sc.solar_east_kwp,
+                    solar_add_west_kwp=sc.solar_west_kwp,
+                    battery_capacity_kwh=sc.battery_kwh,
+                    battery_max_power_kw=sc.battery_max_power_kw or 2.5,
+                    battery_roundtrip_eff=bat_eff_by_kwh.get(sc.battery_kwh, 0.89),
+                    battery_grid_arbitrage=sc.battery_grid_arbitrage,
+                ),
+            )
+            sim_bill_annual = next(
+                t.net_total_eur for t in sim.tariffs if t.tariff_id == sc.tariff_id
+            ) * annual_scale
+            assert abs(sc.annual_bill_eur - sim_bill_annual) < 0.05, (
+                f"Parity mismatch for mode={solar_mode}, arb={arb}, sc={sc.label}: "
+                f"advisor={sc.annual_bill_eur} vs sim={sim_bill_annual}"
+            )
+
+
+def test_advisor_respects_user_constraints_and_budget():
+    from app.advisor import run_smart_advisor
+    from app.models import AdvisorRequest
+
+    tariffs = _default_tariffs()
+    records = generate_realistic_demo_dataset(days=60, seed=7)
+
+    # 1. No tariff change allowed
+    r_no_tf = run_smart_advisor(
+        records,
+        tariffs,
+        AdvisorRequest(
+            allow_tariff_change=False,
+            allow_solar_addition=True,
+            allow_battery_purchase=True,
+            max_solar_kwp=2.0,
+            base_params=WhatIfParams(current_tariff_id="edf_bleu_base", solar_mode="none"),
+        ),
+    )
+    assert all(sc.tariff_id == "edf_bleu_base" for sc in r_no_tf.pareto_frontier)
+    assert all(rec.scenario.tariff_id == "edf_bleu_base" for rec in r_no_tf.recommendations)
+
+    # 2. No solar & no battery -> pure tariff optimization at 0 EUR
+    r_tf_only = run_smart_advisor(
+        records,
+        tariffs,
+        AdvisorRequest(
+            allow_tariff_change=True,
+            allow_solar_addition=False,
+            allow_battery_purchase=False,
+            base_params=WhatIfParams(current_tariff_id="edf_bleu_base"),
+        ),
+    )
+    assert all(sc.capex_eur == 0.0 for sc in r_tf_only.pareto_frontier)
+    assert all(rec.scenario.solar_total_kwp == 0.0 and rec.scenario.battery_kwh == 0.0 for rec in r_tf_only.recommendations)
+
+    # 3. Strict budget cap of 1 100 EUR
+    r_budget = run_smart_advisor(
+        records,
+        tariffs,
+        AdvisorRequest(
+            allow_tariff_change=True,
+            allow_solar_addition=True,
+            allow_battery_purchase=True,
+            max_solar_kwp=6.0,
+            max_budget_eur=1100.0,
+            price_tier="bons_plans",
+            base_params=WhatIfParams(solar_mode="none"),
+        ),
+    )
+    assert all(sc.capex_eur <= 1100.0 for sc in r_budget.pareto_frontier)
+    assert all(p.capex_eur <= 1100.0 for p in r_budget.all_plot_points)
+
+
+def test_advisor_waterfall_decomposition_exact_and_pareto_nondominated():
+    from app.advisor import run_smart_advisor
+    from app.models import AdvisorRequest
+
+    tariffs = _default_tariffs()
+    records = generate_realistic_demo_dataset(days=90, seed=19)
+    res = run_smart_advisor(
+        records,
+        tariffs,
+        AdvisorRequest(
+            allow_tariff_change=True,
+            allow_solar_addition=True,
+            allow_battery_purchase=True,
+            max_solar_kwp=3.0,
+            price_tier="bons_plans",
+            base_params=WhatIfParams(solar_mode="none"),
+        ),
+    )
+
+    # Exact algebraic waterfall sum on every Pareto & recommended scenario
+    checked = list(res.pareto_frontier) + [r.scenario for r in res.recommendations]
+    for sc in checked:
+        d = sc.decomposition
+        reconstructed = d.tariff_effect_eur + d.solar_effect_eur + d.battery_effect_eur + d.synergy_effect_eur
+        assert abs(reconstructed - sc.annual_savings_eur) <= 0.02
+        assert abs(d.total_annual_savings_eur - sc.annual_savings_eur) <= 0.01
+
+    # Pareto frontier must be strictly increasing in both capex_eur and npv_eur
+    assert len(res.pareto_frontier) >= 1
+    for i in range(1, len(res.pareto_frontier)):
+        prev = res.pareto_frontier[i - 1]
+        curr = res.pareto_frontier[i]
+        assert curr.capex_eur > prev.capex_eur
+        assert curr.npv_eur > prev.npv_eur
+
+    # No plot point may strictly dominate any Pareto frontier scenario on (capex, npv)
+    for pf in res.pareto_frontier:
+        for pt in res.all_plot_points:
+            dominates = (
+                pt.capex_eur <= pf.capex_eur
+                and pt.npv_eur >= pf.npv_eur
+                and (pt.capex_eur < pf.capex_eur or pt.npv_eur > pf.npv_eur + 1e-6)
+            )
+            assert not dominates, f"Plot point {pt.label} dominates Pareto point {pf.label}"
+
+
+def test_advisor_never_smuggles_unprofitable_battery_behind_tariff_gain():
+    from app.advisor import run_smart_advisor
+    from app.models import AdvisorRequest
+
+    tariffs = _default_tariffs()
+    # Household with ZERO solar surplus, evening/night consumption on expensive Base tariff
+    records = []
+    start = datetime(2026, 1, 1, 0, 0)
+    for d in range(60):
+        day_dt = start + timedelta(days=d)
+        for h in range(24):
+            imp = 1.5 if h in (1, 2, 3, 4, 23) else 0.35
+            records.append(
+                HourlyRecord(
+                    timestamp=day_dt.replace(hour=h),
+                    grid_import_kwh=imp,
+                    grid_export_kwh=0.0,
+                    tempo_color="BLUE",
+                )
+            )
+
+    res = run_smart_advisor(
+        records,
+        tariffs,
+        AdvisorRequest(
+            allow_tariff_change=True,
+            allow_solar_addition=False,
+            allow_battery_purchase=True,
+            allow_battery_grid_arbitrage=False,
+            price_tier="bons_plans",
+            horizon_years=10,
+            base_params=WhatIfParams(current_tariff_id="edf_bleu_base", solar_mode="none"),
+        ),
+    )
+    # With zero solar surplus and no arbitrage, NO battery can be profitable despite huge tariff savings
+    for rec in res.recommendations:
+        assert rec.scenario.battery_kwh == 0.0
+    assert any("Batterie écartée" in msg for msg in res.rejected_insights)
+
+
+def test_advisor_recommends_battery_when_surplus_and_deal_price_justify_it():
+    from app.advisor import run_smart_advisor
+    from app.models import AdvisorRequest
+
+    tariffs = _default_tariffs()
+    # Household with strong existing solar surplus (8 kWh/day) & heavy evening load (6 kWh/evening), no OA sale
+    records = []
+    start = datetime(2026, 3, 1, 0, 0)
+    for d in range(90):
+        day_dt = start + timedelta(days=d)
+        for h in range(24):
+            exp = 1.6 if 11 <= h <= 15 else 0.0
+            imp = 1.2 if 18 <= h <= 22 else (0.2 if (h < 8 or h == 23) else 0.0)
+            records.append(
+                HourlyRecord(
+                    timestamp=day_dt.replace(hour=h),
+                    grid_import_kwh=imp,
+                    grid_export_kwh=exp,
+                    solar_production_kwh=exp + (0.4 if 10 <= h <= 16 else 0.0),
+                    tempo_color="BLUE",
+                )
+            )
+
+    res_deal = run_smart_advisor(
+        records,
+        tariffs,
+        AdvisorRequest(
+            allow_tariff_change=False,
+            allow_solar_addition=False,
+            allow_battery_purchase=True,
+            price_tier="bons_plans",
+            horizon_years=10,
+            discount_rate_pct=3.0,
+            base_params=WhatIfParams(current_tariff_id="edf_bleu_base", solar_mode="none"),
+        ),
+    )
+    best_deal = res_deal.recommendations[0].scenario
+    assert best_deal.battery_kwh > 0.0
+    assert best_deal.hardware_npv_eur > 0.0
+    assert best_deal.irr_pct is not None and best_deal.irr_pct > 3.0
+
+    # Comparing against pose_pro pricing must yield strictly lower NPV
+    res_pro = run_smart_advisor(
+        records,
+        tariffs,
+        AdvisorRequest(
+            allow_tariff_change=False,
+            allow_solar_addition=False,
+            allow_battery_purchase=True,
+            price_tier="pose_pro",
+            horizon_years=10,
+            discount_rate_pct=3.0,
+            base_params=WhatIfParams(current_tariff_id="edf_bleu_base", solar_mode="none"),
+        ),
+    )
+    best_pro = res_pro.recommendations[0].scenario
+    assert best_deal.npv_eur > best_pro.npv_eur
+
+
+def test_advisor_and_market_catalog_api_endpoints():
+    client = TestClient(app)
+
+    r_cat = client.get("/api/market-catalog")
+    assert r_cat.status_code == 200
+    cat = r_cat.json()
+    assert len(cat["solar_offers"]) >= 5
+    assert len(cat["battery_offers"]) >= 4
+    assert any("solarchoc" in lnk["url"] for lnk in cat["watch_links"])
+    assert any("materfrance" in lnk["url"] for lnk in cat["watch_links"])
+    assert any("upwatt" in lnk["url"] for lnk in cat["watch_links"])
+    assert any("dealabs" in lnk["url"] for lnk in cat["watch_links"])
+
+    r_adv = client.post(
+        "/api/advisor",
+        json={
+            "allow_tariff_change": True,
+            "allow_solar_addition": True,
+            "allow_battery_purchase": True,
+            "max_solar_kwp": 2.0,
+            "price_tier": "bons_plans",
+            "horizon_years": 10,
+        },
+    )
+    assert r_adv.status_code == 200
+    adv = r_adv.json()
+    assert adv["evaluated_combinations"] > 20
+    assert len(adv["recommendations"]) >= 1
+    assert len(adv["pareto_frontier"]) >= 1
+    assert len(adv["assumptions"]) >= 4
+
 
 
 

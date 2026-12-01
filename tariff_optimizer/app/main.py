@@ -11,6 +11,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from app.advisor import run_smart_advisor
 from app.demo_data import generate_realistic_demo_dataset
 from app.ha_client import (
     HomeAssistantClient,
@@ -19,7 +20,15 @@ from app.ha_client import (
     parse_enedis_csv,
     save_ha_config,
 )
-from app.models import HAConfig, HourlyRecord, SimulationResponse, WhatIfParams
+from app.market_catalog import MarketCatalogResponse, get_market_catalog
+from app.models import (
+    AdvisorRequest,
+    AdvisorResponse,
+    HAConfig,
+    HourlyRecord,
+    SimulationResponse,
+    WhatIfParams,
+)
 from app.myelectricaldata import MyElectricalDataClient, merge_enedis_with_ha_submeters
 from app.simulator import run_simulation
 from app.tariffs import load_tariffs, reset_custom_tariffs, save_custom_tariffs
@@ -55,7 +64,7 @@ state = AppState()
 
 app = FastAPI(
     title="Home Assistant Tariff Optimizer",
-    version="1.3.2",
+    version="1.4.0",
     description="Comparateur rétrospectif d'abonnements électriques & simulateur What-If pour Home Assistant.",
 )
 
@@ -114,6 +123,23 @@ async def simulate(params: WhatIfParams) -> SimulationResponse:
         )
         state.last_simulation = res
         return res
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/market-catalog", response_model=MarketCatalogResponse)
+async def market_catalog() -> MarketCatalogResponse:
+    return get_market_catalog()
+
+
+@app.post("/api/advisor", response_model=AdvisorResponse)
+async def smart_advisor(req: AdvisorRequest) -> AdvisorResponse:
+    try:
+        return run_smart_advisor(
+            records=state.records,
+            tariffs=state.tariffs,
+            req=req,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

@@ -4,6 +4,9 @@
 
   const state = {
     simulation: null,
+    advisor: null,
+    advisorScenariosById: {},
+    marketCatalog: null,
     tariffsList: [],
     selectedBreakdownTariffId: null,
     debounceTimer: null,
@@ -80,6 +83,10 @@
       if (target === "solar") {
         renderSolarTab(state.simulation);
         renderBatteryTab(state.simulation);
+      }
+      if (target === "advisor") {
+        ensureMarketCatalogLoaded();
+        runAdvisorNow();
       }
       if (target === "appliances") {
         renderHourlyChart(state.simulation);
@@ -1968,6 +1975,407 @@
       setFeedback("yaml-feedback", "Catalogue tarifaire par défaut rétabli.");
       await runSimulationNow();
     });
+
+    // Smart Advisor & Market Benchmarks
+    $("btn-run-advisor").addEventListener("click", () => runAdvisorNow());
+    const advisorReactiveIds = [
+      "chk-adv-tariff",
+      "chk-adv-solar",
+      "chk-adv-battery",
+      "chk-adv-arbitrage",
+      "sel-adv-tier",
+      "sel-adv-max-solar",
+      "inp-adv-budget",
+      "sel-adv-horizon",
+      "inp-adv-discount",
+    ];
+    advisorReactiveIds.forEach((id) => {
+      $(id).addEventListener("change", () => runAdvisorNow());
+    });
+
+    const handleApplyAdvisorClick = (e) => {
+      const btn = e.target.closest(".adv-apply-btn");
+      if (!btn) return;
+      const sc = state.advisorScenariosById[btn.dataset.scId];
+      if (!sc) return;
+      applyAdvisorScenario(sc);
+    };
+    $("adv-recommendations-grid").addEventListener("click", handleApplyAdvisorClick);
+    $("adv-pareto-tbody").addEventListener("click", handleApplyAdvisorClick);
+  }
+
+  /* ------------------ Smart Advisor & Market Catalog ------------------ */
+  function getAdvisorRequest() {
+    const baseParams = getWhatIfParams();
+    // Always evaluate baseline without pre-selected added solar/battery so advisor explores cleanly from current setup
+    baseParams.solar_add_south_kwp = 0;
+    baseParams.solar_add_east_kwp = 0;
+    baseParams.solar_add_west_kwp = 0;
+    baseParams.solar_add_price_eur = 0;
+    baseParams.battery_capacity_kwh = 0;
+    baseParams.battery_price_eur = 0;
+    baseParams.battery_grid_arbitrage = false;
+
+    return {
+      allow_tariff_change: Boolean($("chk-adv-tariff").checked),
+      allow_solar_addition: Boolean($("chk-adv-solar").checked),
+      allow_battery_purchase: Boolean($("chk-adv-battery").checked),
+      allow_battery_grid_arbitrage: Boolean($("chk-adv-arbitrage").checked),
+      max_solar_kwp: parseFloat($("sel-adv-max-solar").value) || 3.0,
+      max_budget_eur: Math.max(0, parseFloat($("inp-adv-budget").value) || 0),
+      price_tier: $("sel-adv-tier").value || "bons_plans",
+      horizon_years: parseInt($("sel-adv-horizon").value, 10) || 10,
+      discount_rate_pct: Math.max(0, parseFloat($("inp-adv-discount").value) || 3.0),
+      elec_inflation_pct: 2.0,
+      base_params: baseParams,
+    };
+  }
+
+  async function ensureMarketCatalogLoaded() {
+    if (state.marketCatalog) return;
+    try {
+      const cat = await api("/market-catalog");
+      state.marketCatalog = cat;
+      renderMarketCatalog(cat);
+    } catch (err) {
+      console.error("Failed to load market catalog:", err);
+    }
+  }
+
+  async function runAdvisorNow() {
+    setFeedback("adv-feedback", "Optimisation mathématique en cours...");
+    $("btn-run-advisor").disabled = true;
+    try {
+      const res = await api("/advisor", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(getAdvisorRequest()),
+      });
+      state.advisor = res;
+      state.advisorScenariosById = {};
+      (res.recommendations || []).forEach((r) => {
+        state.advisorScenariosById[r.scenario.id] = r.scenario;
+      });
+      (res.pareto_frontier || []).forEach((s) => {
+        state.advisorScenariosById[s.id] = s;
+      });
+      renderAdvisorResults(res);
+      setFeedback(
+        "adv-feedback",
+        `${fmtNum(res.evaluated_combinations)} combinaisons simulées · ${res.pareto_count} compromis Pareto-optimaux`
+      );
+    } catch (err) {
+      setFeedback("adv-feedback", err.message || "Erreur lors de l'optimisation.", true);
+    } finally {
+      $("btn-run-advisor").disabled = false;
+    }
+  }
+
+  async function applyAdvisorScenario(sc) {
+    $("inp-sol-south").value = String(sc.solar_south_kwp || 0);
+    $("inp-sol-east").value = String(sc.solar_east_kwp || 0);
+    $("inp-sol-west").value = String(sc.solar_west_kwp || 0);
+    $("inp-sol-price").value = String(sc.solar_price_eur || 0);
+    $("inp-battery").value = String(sc.battery_kwh || 0);
+    $("inp-battery-price").value = String(sc.battery_price_eur || 0);
+    if (sc.battery_max_power_kw > 0) {
+      $("inp-battery-power").value = String(sc.battery_max_power_kw);
+    }
+    $("inp-battery-arb").checked = Boolean(sc.battery_grid_arbitrage);
+    updateSliderLabels();
+    await runSimulationNow();
+    const targetTab = sc.solar_total_kwp > 0 || sc.battery_kwh > 0 ? "solar" : "compare";
+    switchTab(targetTab);
+  }
+
+  function renderAdvisorResults(res) {
+    $("adv-summary-line").textContent =
+      `Référence actuelle : ${res.baseline_tariff_name} (${fmtEurExact(res.baseline_annual_bill_eur)}/an · autoproduction ${fmtNum(res.baseline_autoproduction_pct, 1)} %) · Horizon ${res.horizon_years} ans · Actualisation ${fmtNum(res.discount_rate_pct, 1)} %`;
+
+    // 1. Recommendation cards
+    const grid = $("adv-recommendations-grid");
+    grid.innerHTML = (res.recommendations || [])
+      .map((rec, idx) => {
+        const sc = rec.scenario;
+        const d = sc.decomposition;
+        const isBest = rec.strategy_key === "best_npv" || idx === 0;
+        const roiTxt =
+          sc.capex_eur === 0
+            ? "Immédiat (0 €)"
+            : sc.hardware_payback_years != null
+              ? `${fmtNum(sc.hardware_payback_years, 1)} ans`
+              : "Non amorti";
+        const irrTxt =
+          sc.capex_eur === 0
+            ? "∞ (0 €)"
+            : sc.irr_pct != null
+              ? `${fmtNum(sc.irr_pct, 1)} %/an`
+              : "Négatif";
+        const npvCls = sc.npv_eur >= 0 ? "text-emerald" : "text-crimson";
+
+        const wfChips = [];
+        if (Math.abs(d.tariff_effect_eur) >= 1) {
+          wfChips.push(`<span class="advisor-wf-chip">Forfait : <strong>${fmtSignedEur(d.tariff_effect_eur)}</strong></span>`);
+        }
+        if (Math.abs(d.solar_effect_eur) >= 1) {
+          wfChips.push(`<span class="advisor-wf-chip">Panneaux : <strong>${fmtSignedEur(d.solar_effect_eur)}</strong></span>`);
+        }
+        if (Math.abs(d.battery_effect_eur) >= 1) {
+          wfChips.push(`<span class="advisor-wf-chip">Batterie : <strong>${fmtSignedEur(d.battery_effect_eur)}</strong></span>`);
+        }
+        if (Math.abs(d.synergy_effect_eur) >= 1) {
+          wfChips.push(`<span class="advisor-wf-chip">Synergie PV×Bat : <strong>${fmtSignedEur(d.synergy_effect_eur)}</strong></span>`);
+        }
+
+        const proofItems = (sc.math_proof || [])
+          .map((line) => `<li>${escapeHtml(line)}</li>`)
+          .join("");
+
+        return `
+          <article class="advisor-rec-card ${isBest ? "is-best" : ""}">
+            <div class="advisor-rec-head">
+              <div>
+                <span class="advisor-rec-badge">${escapeHtml(rec.badge)}</span>
+                <h3 class="advisor-rec-title">${escapeHtml(rec.title)}</h3>
+                <p class="advisor-rec-subtitle">${escapeHtml(rec.subtitle)}</p>
+              </div>
+              <button type="button" class="btn btn-secondary adv-apply-btn" data-sc-id="${escapeAttr(sc.id)}" style="height:30px;font-size:12px;white-space:nowrap;">Appliquer →</button>
+            </div>
+            <p class="advisor-rec-why">${escapeHtml(rec.why_chosen)}</p>
+            <div class="advisor-kpi-grid">
+              <div class="advisor-kpi-item">
+                <span>Investissement</span>
+                <strong class="mono">${fmtEur(sc.capex_eur)}</strong>
+              </div>
+              <div class="advisor-kpi-item">
+                <span>Gain An 1</span>
+                <strong class="mono text-emerald">${fmtSignedEur(sc.annual_savings_eur)}/an</strong>
+              </div>
+              <div class="advisor-kpi-item">
+                <span>VAN (${res.horizon_years} ans)</span>
+                <strong class="mono ${npvCls}">${fmtSignedEur(sc.npv_eur)}</strong>
+              </div>
+              <div class="advisor-kpi-item">
+                <span>ROI matériel</span>
+                <strong class="mono">${roiTxt}</strong>
+              </div>
+              <div class="advisor-kpi-item">
+                <span>TRI matériel</span>
+                <strong class="mono">${irrTxt}</strong>
+              </div>
+              <div class="advisor-kpi-item">
+                <span>Autoproduction</span>
+                <strong class="mono">${fmtNum(sc.autoproduction_pct, 1)} %</strong>
+              </div>
+            </div>
+            ${wfChips.length ? `<div class="advisor-waterfall">${wfChips.join("")}</div>` : ""}
+            <details class="advisor-proof-details">
+              <summary>Démonstration mathématique (${sc.math_proof.length} points)</summary>
+              <ul class="advisor-proof-list">${proofItems}</ul>
+            </details>
+          </article>
+        `;
+      })
+      .join("");
+
+    // 2. Rejected insights
+    const insightsPanel = $("adv-insights-panel");
+    const insights = res.rejected_insights || [];
+    insightsPanel.classList.toggle("hidden", insights.length === 0);
+    $("adv-insights-list").innerHTML = insights.map((t) => `<li>${escapeHtml(t)}</li>`).join("");
+
+    // 3. Scientific assumptions
+    $("adv-assumptions-list").innerHTML = (res.assumptions || [])
+      .map((t) => `<li>${escapeHtml(t)}</li>`)
+      .join("");
+
+    // 4. Pareto chart
+    renderAdvisorParetoChart(res);
+
+    // 5. Pareto table
+    $("adv-pareto-tbody").innerHTML = (res.pareto_frontier || [])
+      .map((sc) => {
+        const d = sc.decomposition;
+        const roiTxt =
+          sc.capex_eur === 0
+            ? "0 €"
+            : sc.hardware_payback_years != null
+              ? `${fmtNum(sc.hardware_payback_years, 1)} ans`
+              : "—";
+        const irrTxt =
+          sc.capex_eur === 0 ? "∞" : sc.irr_pct != null ? `${fmtNum(sc.irr_pct, 1)} %` : "—";
+        const npvCls = sc.npv_eur >= 0 ? "text-emerald" : "text-crimson";
+        const batTot = d.battery_effect_eur + d.synergy_effect_eur;
+        return `
+          <tr>
+            <td><strong>${escapeHtml(sc.label)}</strong></td>
+            <td class="num mono">${fmtEur(sc.capex_eur)}</td>
+            <td class="num mono">${fmtEurExact(sc.annual_bill_eur)}</td>
+            <td class="num mono text-emerald"><strong>${fmtSignedEur(sc.annual_savings_eur)}</strong></td>
+            <td class="num mono" style="font-size:11.5px;">${fmtNum(d.tariff_effect_eur, 0)} / ${fmtNum(d.solar_effect_eur, 0)} / ${fmtNum(batTot, 0)} €</td>
+            <td class="num mono">${roiTxt}</td>
+            <td class="num mono">${irrTxt}</td>
+            <td class="num mono ${npvCls}"><strong>${fmtSignedEur(sc.npv_eur)}</strong></td>
+            <td class="num mono">${fmtNum(sc.autoproduction_pct, 1)} %</td>
+            <td class="num">
+              <button type="button" class="btn-text adv-apply-btn" data-sc-id="${escapeAttr(sc.id)}">Appliquer</button>
+            </td>
+          </tr>
+        `;
+      })
+      .join("");
+  }
+
+  function renderAdvisorParetoChart(res) {
+    const container = $("chart-adv-pareto");
+    const pts = res.all_plot_points || [];
+    if (!pts.length) {
+      container.innerHTML = `<p class="field-hint">Aucun point à afficher.</p>`;
+      return;
+    }
+
+    $("adv-pareto-legend").innerHTML = `
+      <span class="legend-item"><span class="legend-swatch" style="background:#0d7a5f"></span>Frontière de Pareto</span>
+      <span class="legend-item"><span class="legend-swatch" style="background:#f59e0b"></span>Solaire seul</span>
+      <span class="legend-item"><span class="legend-swatch" style="background:#0284c7"></span>Batterie seule</span>
+      <span class="legend-item"><span class="legend-swatch" style="background:#7c3aed"></span>Solaire + Batterie</span>
+    `;
+
+    const W = 520;
+    const H = 265;
+    const pad = { top: 20, right: 20, bottom: 36, left: 56 };
+    const plotW = W - pad.left - pad.right;
+    const plotH = H - pad.top - pad.bottom;
+
+    let maxX = 1000;
+    let minY = 0;
+    let maxY = 500;
+    pts.forEach((p) => {
+      if (p.capex_eur > maxX) maxX = p.capex_eur;
+      if (p.npv_eur < minY) minY = p.npv_eur;
+      if (p.npv_eur > maxY) maxY = p.npv_eur;
+    });
+    maxX = Math.ceil((maxX * 1.08) / 500) * 500;
+    maxY = Math.ceil((maxY * 1.12) / 250) * 250;
+    minY = Math.min(0, Math.floor((minY * 1.1) / 250) * 250);
+    const spanY = Math.max(250, maxY - minY);
+
+    const xPos = (x) => pad.left + (x / maxX) * plotW;
+    const yPos = (y) => pad.top + ((maxY - y) / spanY) * plotH;
+
+    const catColor = {
+      baseline: "#64748b",
+      tariff_only: "#0d7a5f",
+      solar_only: "#f59e0b",
+      battery_only: "#0284c7",
+      solar_battery: "#7c3aed",
+    };
+
+    let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Frontière de Pareto Investissement vs VAN">`;
+
+    // Horizontal Y grid
+    const yTicks = 4;
+    for (let i = 0; i <= yTicks; i++) {
+      const v = minY + (spanY * i) / yTicks;
+      const y = yPos(v);
+      svg += `<line x1="${pad.left}" y1="${y.toFixed(1)}" x2="${W - pad.right}" y2="${y.toFixed(1)}" stroke="#e4e4dc" />`;
+      svg += `<text x="${pad.left - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="10" fill="#788291" font-family="JetBrains Mono, monospace">${fmtNum(v, 0)} €</text>`;
+    }
+
+    // Zero NPV reference line
+    if (minY < 0 && maxY > 0) {
+      const zY = yPos(0);
+      svg += `<line x1="${pad.left}" y1="${zY.toFixed(1)}" x2="${W - pad.right}" y2="${zY.toFixed(1)}" stroke="#94a3b8" stroke-dasharray="4 3" stroke-width="1.2" />`;
+    }
+
+    // X ticks
+    const xTicks = 4;
+    for (let i = 0; i <= xTicks; i++) {
+      const vx = (maxX * i) / xTicks;
+      const x = xPos(vx);
+      svg += `<line x1="${x.toFixed(1)}" y1="${pad.top}" x2="${x.toFixed(1)}" y2="${H - pad.bottom}" stroke="#f0efe9" />`;
+      svg += `<text x="${x.toFixed(1)}" y="${H - 12}" text-anchor="middle" font-size="10" fill="#788291" font-family="JetBrains Mono, monospace">${fmtNum(vx, 0)} €</text>`;
+    }
+    svg += `<text x="${pad.left}" y="${pad.top - 6}" font-size="10" fill="#788291">VAN ${res.horizon_years} ans (€)</text>`;
+
+    // Pareto frontier polyline
+    const paretoPts = pts
+      .filter((p) => p.is_pareto)
+      .sort((a, b) => a.capex_eur - b.capex_eur);
+    if (paretoPts.length >= 2) {
+      const poly = paretoPts.map((p) => `${xPos(p.capex_eur).toFixed(1)},${yPos(p.npv_eur).toFixed(1)}`).join(" ");
+      svg += `<polyline points="${poly}" fill="none" stroke="#0d7a5f" stroke-width="2.2" stroke-linejoin="round" />`;
+    }
+
+    // Scatter points (non-pareto first, pareto & recommended on top)
+    const orderedPts = [...pts].sort((a, b) => Number(a.is_pareto) - Number(b.is_pareto));
+    orderedPts.forEach((p) => {
+      const cx = xPos(p.capex_eur);
+      const cy = yPos(p.npv_eur);
+      const col = catColor[p.category] || "#64748b";
+      const r = p.strategy_key ? 5.6 : p.is_pareto ? 4.4 : 3.1;
+      const opacity = p.is_pareto || p.strategy_key ? "0.95" : "0.45";
+      const stroke = p.strategy_key ? "#141920" : p.is_pareto ? "#ffffff" : "none";
+      const sw = p.strategy_key ? "1.8" : p.is_pareto ? "1.2" : "0";
+      const tip = escapeAttr(
+        `<strong>${p.label}</strong><br>` +
+          `Investissement : <strong>${fmtEur(p.capex_eur)}</strong><br>` +
+          `Gain An 1 : ${fmtSignedEur(p.annual_savings_eur)}/an<br>` +
+          `VAN (${res.horizon_years} ans) : <strong>${fmtSignedEur(p.npv_eur)}</strong><br>` +
+          (p.irr_pct != null ? `TRI matériel : ${fmtNum(p.irr_pct, 1)} %/an<br>` : "") +
+          `Autoproduction : ${fmtNum(p.autoproduction_pct, 1)} %` +
+          (p.is_pareto ? `<br><span style="color:#34d399">★ Pareto-optimal</span>` : "")
+      );
+      svg += `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${r}" fill="${col}" fill-opacity="${opacity}" stroke="${stroke}" stroke-width="${sw}" class="tip-target" data-tip="${tip}" />`;
+    });
+
+    svg += `</svg>`;
+    container.innerHTML = svg;
+    bindTooltips(container);
+  }
+
+  function renderMarketCatalog(cat) {
+    $("adv-catalog-subtitle").textContent =
+      `Base relevée (${cat.updated_at}) sur Dealabs, Solarchoc, MaterFrance, UpWatt, Marstek et Zendure — cliquez sur un lien pour vérifier les promos du jour.`;
+
+    $("adv-watch-links").innerHTML = (cat.watch_links || [])
+      .map(
+        (lnk) =>
+          `<a class="advisor-watch-link" href="${escapeAttr(lnk.url)}" target="_blank" rel="noopener noreferrer" title="${escapeAttr(lnk.description)}"><span>${escapeHtml(lnk.name)}</span><span aria-hidden="true">↗</span></a>`
+      )
+      .join("");
+
+    $("adv-catalog-solar-tbody").innerHTML = (cat.solar_offers || [])
+      .map(
+        (o) => `
+          <tr>
+            <td>
+              <a href="${escapeAttr(o.source_url)}" target="_blank" rel="noopener noreferrer" style="font-weight:600;color:var(--ink-primary);text-decoration:none;">${escapeHtml(o.label)} ↗</a>
+              <div style="font-size:11px;color:var(--ink-muted);margin-top:2px;">${escapeHtml(o.reference_products)}</div>
+            </td>
+            <td class="num mono text-emerald"><strong>${fmtEur(o.deal_price_eur)}</strong><div style="font-size:10.5px;color:var(--ink-muted);">${fmtNum(o.deal_price_eur / o.kwp, 0)} €/kWc</div></td>
+            <td class="num mono">${fmtEur(o.market_price_eur)}</td>
+            <td class="num mono">${fmtEur(o.pro_price_eur)}</td>
+          </tr>
+        `
+      )
+      .join("");
+
+    $("adv-catalog-battery-tbody").innerHTML = (cat.battery_offers || [])
+      .map(
+        (b) => `
+          <tr>
+            <td>
+              <a href="${escapeAttr(b.source_url)}" target="_blank" rel="noopener noreferrer" style="font-weight:600;color:var(--ink-primary);text-decoration:none;">${escapeHtml(b.label)} ↗</a>
+              <div style="font-size:11px;color:var(--ink-muted);margin-top:2px;">${escapeHtml(b.reference_products)}</div>
+            </td>
+            <td class="num mono text-emerald"><strong>${fmtEur(b.deal_price_eur)}</strong><div style="font-size:10.5px;color:var(--ink-muted);">${fmtNum(b.deal_price_eur / b.capacity_kwh, 0)} €/kWh</div></td>
+            <td class="num mono">${fmtEur(b.market_price_eur)}</td>
+            <td class="num mono">${fmtEur(b.pro_price_eur)}</td>
+          </tr>
+        `
+      )
+      .join("");
   }
 
   /* ------------------ Helpers ------------------ */
