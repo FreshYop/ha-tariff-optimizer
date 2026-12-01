@@ -752,47 +752,79 @@
     const hasAddedS = sa.added_south_kwp > 0.01;
     const hasAddedE = sa.added_east_kwp > 0.01;
     const hasAddedW = sa.added_west_kwp > 0.01;
+    const hasBat = pts.some(
+      (p) =>
+        (p.battery_charge_solar_kwh || 0) > 0.001 ||
+        (p.battery_charge_grid_kwh || 0) > 0.001 ||
+        (p.battery_discharge_kwh || 0) > 0.001
+    );
+    const hasBatGrid = pts.some((p) => (p.battery_charge_grid_kwh || 0) > 0.001);
 
     $("solar-hourly-legend").innerHTML = `
-      <span class="legend-item"><span class="legend-swatch" style="background:#d97706"></span>${sa.has_production_sensor ? "Existant" : "Surplus existant"}</span>
+      <span class="legend-item"><span class="legend-swatch" style="background:#d97706"></span>${sa.has_production_sensor || sa.existing_prod_is_estimated ? "Existant" : "Surplus existant"}</span>
       ${hasAddedS ? '<span class="legend-item"><span class="legend-swatch" style="background:#f59e0b"></span>+Sud</span>' : ""}
       ${hasAddedE ? '<span class="legend-item"><span class="legend-swatch" style="background:#0284c7"></span>+Est</span>' : ""}
       ${hasAddedW ? '<span class="legend-item"><span class="legend-swatch" style="background:#7c3aed"></span>+Ouest</span>' : ""}
+      ${hasBat ? '<span class="legend-item"><span class="legend-swatch" style="background:#0d7a5f"></span>Décharge batterie</span>' : ""}
+      ${hasBat ? '<span class="legend-item"><span class="legend-swatch" style="background:#0891b2"></span>Charge bat. (surplus)</span>' : ""}
+      ${hasBatGrid ? '<span class="legend-item"><span class="legend-swatch" style="background:#1d4ed8"></span>Charge bat. (HC)</span>' : ""}
       <span class="legend-item"><span class="legend-swatch" style="background:#141920"></span>Conso maison</span>
     `;
 
     const W = 520;
-    const H = 250;
+    const H = hasBat ? 270 : 250;
     const pad = { top: 18, right: 16, bottom: 32, left: 46 };
     const plotW = W - pad.left - pad.right;
     const plotH = H - pad.top - pad.bottom;
 
-    let maxVal = 0.5;
+    let maxPos = 0.5;
+    let maxNeg = 0.0;
     pts.forEach((p) => {
-      maxVal = Math.max(maxVal, p.total_prod_kwh, p.gross_load_kwh);
+      const dis = p.battery_discharge_kwh || 0;
+      const chTot = (p.battery_charge_solar_kwh || 0) + (p.battery_charge_grid_kwh || 0);
+      maxPos = Math.max(maxPos, p.total_prod_kwh + dis, p.gross_load_kwh);
+      maxNeg = Math.max(maxNeg, chTot);
     });
-    maxVal = Math.ceil(maxVal * 4) / 4;
+    maxPos = Math.ceil(maxPos * 4) / 4;
+    maxNeg = hasBat ? Math.max(0.25, Math.ceil(maxNeg * 4) / 4) : 0.0;
+    const totalSpan = maxPos + maxNeg;
 
     const xSlot = (i) => pad.left + (i / 24) * plotW;
     const slotW = plotW / 24;
     const barW = Math.max(8, slotW * 0.72);
-    const yPos = (v) => pad.top + plotH - (v / maxVal) * plotH;
+    const yPos = (v) => pad.top + ((maxPos - v) / totalSpan) * plotH;
 
-    let svg = `<svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" role="img" aria-label="Courbe solaire 24 heures">`;
+    let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Courbe solaire et batterie 24 heures">`;
 
-    for (let t = 0; t <= 4; t++) {
-      const val = (maxVal * t) / 4;
+    // Positive horizontal grid lines
+    const posTicks = 4;
+    for (let t = 0; t <= posTicks; t++) {
+      const val = (maxPos * t) / posTicks;
       const y = yPos(val);
-      svg += `<line x1="${pad.left}" y1="${y}" x2="${W - pad.right}" y2="${y}" stroke="#e4e4dc" />`;
-      svg += `<text x="${pad.left - 8}" y="${y + 4}" text-anchor="end" font-size="10.5" fill="#788291" font-family="JetBrains Mono, monospace">${fmtNum(val, 1)}</text>`;
+      const isZero = t === 0;
+      svg += `<line x1="${pad.left}" y1="${y.toFixed(1)}" x2="${W - pad.right}" y2="${y.toFixed(1)}" stroke="${isZero && hasBat ? "#94a3b8" : "#e4e4dc"}" stroke-width="${isZero && hasBat ? "1.3" : "1"}" />`;
+      svg += `<text x="${pad.left - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="10.5" fill="#788291" font-family="JetBrains Mono, monospace">${fmtNum(val, 1)}</text>`;
     }
-    svg += `<text x="12" y="${pad.top - 4}" font-size="10" fill="#788291">kWh/h</text>`;
+    if (hasBat && maxNeg > 0) {
+      const negTicks = [maxNeg * 0.5, maxNeg];
+      negTicks.forEach((nv) => {
+        const y = yPos(-nv);
+        svg += `<line x1="${pad.left}" y1="${y.toFixed(1)}" x2="${W - pad.right}" y2="${y.toFixed(1)}" stroke="#e4e4dc" stroke-dasharray="3 3" />`;
+        svg += `<text x="${pad.left - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="10" fill="#0891b2" font-family="JetBrains Mono, monospace">−${fmtNum(nv, 1)}</text>`;
+      });
+    }
+    svg += `<text x="10" y="${pad.top - 4}" font-size="10" fill="#788291">kWh/h</text>`;
 
     const loadPts = [];
     pts.forEach((p, idx) => {
       const x = xSlot(idx) + (slotW - barW) / 2;
       const cx = xSlot(idx) + slotW / 2;
       loadPts.push(`${cx.toFixed(1)},${yPos(p.gross_load_kwh).toFixed(1)}`);
+
+      const batChSol = p.battery_charge_solar_kwh || 0;
+      const batChGrd = p.battery_charge_grid_kwh || 0;
+      const batDis = p.battery_discharge_kwh || 0;
+      const batSoc = p.battery_soc_pct || 0;
 
       const tip = escapeAttr(
         `<strong>${String(p.hour).padStart(2, "0")}h – ${String((p.hour + 1) % 24).padStart(2, "0")}h</strong><br>` +
@@ -801,23 +833,45 @@
           (hasAddedE ? `+Est : ${fmtNum(p.added_east_kwh, 2)} kWh<br>` : "") +
           (hasAddedW ? `+Ouest : ${fmtNum(p.added_west_kwh, 2)} kWh<br>` : "") +
           `Total solaire : <strong>${fmtNum(p.total_prod_kwh, 2)} kWh</strong><br>` +
+          (hasBat && batChSol > 0.001 ? `Charge bat. (surplus) : <strong>−${fmtNum(batChSol, 2)} kWh</strong><br>` : "") +
+          (hasBat && batChGrd > 0.001 ? `Charge bat. (réseau HC) : −${fmtNum(batChGrd, 2)} kWh<br>` : "") +
+          (hasBat && batDis > 0.001 ? `Décharge batterie : <strong>+${fmtNum(batDis, 2)} kWh</strong><br>` : "") +
+          (hasBat ? `SOC moyen batterie : ${fmtNum(batSoc, 0)} %<br>` : "") +
           `Conso maison : ${fmtNum(p.gross_load_kwh, 2)} kWh`
       );
 
+      // Positive stacked supply: Solar (Existing + South + East + West) + Battery Discharge
       let cum = 0;
       const stacks = [
         { val: p.existing_prod_kwh, color: "#d97706" },
         { val: p.added_south_kwh, color: "#f59e0b" },
         { val: p.added_east_kwh, color: "#0284c7" },
         { val: p.added_west_kwh, color: "#7c3aed" },
+        { val: batDis, color: "#0d7a5f" },
       ];
       stacks.forEach((seg) => {
         if (seg.val <= 0.001) return;
         const yTop = yPos(cum + seg.val);
         const yBot = yPos(cum);
-        svg += `<rect x="${x.toFixed(1)}" y="${yTop.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(0.5, yBot - yTop).toFixed(1)}" fill="${seg.color}" rx="1.5" opacity="0.88" class="tip-target" data-tip="${tip}" />`;
+        svg += `<rect x="${x.toFixed(1)}" y="${yTop.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(0.8, yBot - yTop).toFixed(1)}" fill="${seg.color}" rx="1.5" opacity="0.88" class="tip-target" data-tip="${tip}" />`;
         cum += seg.val;
       });
+
+      // Negative stacked battery charge (below 0 axis): Solar surplus first, then optional HC grid
+      if (hasBat) {
+        let negCum = 0;
+        const negStacks = [
+          { val: batChSol, color: "#0891b2" },
+          { val: batChGrd, color: "#1d4ed8" },
+        ];
+        negStacks.forEach((seg) => {
+          if (seg.val <= 0.001) return;
+          const yTop = yPos(-negCum);
+          const yBot = yPos(-(negCum + seg.val));
+          svg += `<rect x="${x.toFixed(1)}" y="${yTop.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(0.8, yBot - yTop).toFixed(1)}" fill="${seg.color}" rx="1.5" opacity="0.86" class="tip-target" data-tip="${tip}" />`;
+          negCum += seg.val;
+        });
+      }
 
       if (p.hour % 3 === 0) {
         svg += `<text x="${cx.toFixed(1)}" y="${H - 8}" text-anchor="middle" font-size="10.5" fill="#788291">${String(p.hour).padStart(2, "0")}h</text>`;
@@ -829,8 +883,14 @@
     pts.forEach((p, idx) => {
       const cx = xSlot(idx) + slotW / 2;
       const cy = yPos(p.gross_load_kwh);
+      const batDis = p.battery_discharge_kwh || 0;
+      const batCh = (p.battery_charge_solar_kwh || 0) + (p.battery_charge_grid_kwh || 0);
       const tip = escapeAttr(
-        `<strong>${String(p.hour).padStart(2, "0")}h</strong><br>Conso foyer : ${fmtNum(p.gross_load_kwh, 2)} kWh<br>Production solaire : ${fmtNum(p.total_prod_kwh, 2)} kWh`
+        `<strong>${String(p.hour).padStart(2, "0")}h</strong><br>` +
+          `Conso foyer : ${fmtNum(p.gross_load_kwh, 2)} kWh<br>` +
+          `Production solaire : ${fmtNum(p.total_prod_kwh, 2)} kWh` +
+          (hasBat && batDis > 0.001 ? `<br>Décharge batterie : +${fmtNum(batDis, 2)} kWh` : "") +
+          (hasBat && batCh > 0.001 ? `<br>Charge batterie : −${fmtNum(batCh, 2)} kWh` : "")
       );
       svg += `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="2.6" fill="#141920" class="tip-target" data-tip="${tip}" />`;
     });

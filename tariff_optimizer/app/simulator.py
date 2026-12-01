@@ -1451,6 +1451,11 @@ def _compute_solar_analysis(
     for (_, hr), vals in dh_solar.items():
         by_hr[hr].append(vals)
 
+    bat_by_hr = (
+        {pt.hour: pt for pt in battery_analysis.hourly_profile}
+        if battery_analysis is not None
+        else {}
+    )
     hourly_curve: List[SolarHourlyCurvePoint] = []
     for hr in range(24):
         pts = by_hr.get(hr, [])
@@ -1460,6 +1465,7 @@ def _compute_solar_analysis(
         e_avg = sum(p["e"] for p in pts) / n
         w_avg = sum(p["w"] for p in pts) / n
         load_avg = sum(p["load"] for p in pts) / n
+        bat_pt = bat_by_hr.get(hr)
         hourly_curve.append(
             SolarHourlyCurvePoint(
                 hour=hr,
@@ -1469,6 +1475,10 @@ def _compute_solar_analysis(
                 added_west_kwh=round(w_avg, 3),
                 total_prod_kwh=round(ex_avg + s_avg + e_avg + w_avg, 3),
                 gross_load_kwh=round(load_avg, 3),
+                battery_charge_solar_kwh=bat_pt.avg_charge_solar_kwh if bat_pt else 0.0,
+                battery_charge_grid_kwh=bat_pt.avg_charge_grid_kwh if bat_pt else 0.0,
+                battery_discharge_kwh=bat_pt.avg_discharge_kwh if bat_pt else 0.0,
+                battery_soc_pct=bat_pt.avg_soc_pct if bat_pt else 0.0,
             )
         )
 

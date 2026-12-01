@@ -315,6 +315,10 @@ class SolarHourlyCurvePoint(BaseModel):
     added_west_kwh: float
     total_prod_kwh: float
     gross_load_kwh: float
+    battery_charge_solar_kwh: float = 0.0
+    battery_charge_grid_kwh: float = 0.0
+    battery_discharge_kwh: float = 0.0
+    battery_soc_pct: float = 0.0
 
 
 class SolarMonthlyCurvePoint(BaseModel):
