@@ -58,10 +58,21 @@ Ouvrez ensuite `http://<IP_SERVEUR>:8099` et renseignez l'URL + un jeton longue 
   - Décalage de la recharge **VE** vers les **Heures Creuses / Super HC** ou sur le **surplus solaire**.
   - Effacement du **chauffage** en HP Jours Rouges (Tempo) ou Jours Sobriété (Zen Flex).
   - **Simulateur d'achat de batterie domestique & amortissement :** capacité (kWh), prix d'achat TTC (€), durée de vie, arbitrage optionnel réseau HC → HP / Jours Rouges (réserve solaire 20 h), cycle 24 h + SOC %, utilisation mensuelle, timeline 365 jours, ROI net (manque à gagner OA déduit) et LCOS (€/kWh).
-  - **Production solaire & Simulateur d'extension PV (+Sud / +Est / +Ouest) :** constat de l'existant via capteur PV optionnel (`solar_production_entity`, autoconsommation & autoproduction réelles), simulation d'ajout de panneaux par orientation calibrée heure par heure sur votre historique météo, calcul de ROI / LCOE, courbe solaire 24 h vs charge foyer, et duel automatique des orientations (`100 % Sud` vs `50/50 Est-Ouest` vs `100 % Est` vs `100 % Ouest`).
+  - **Production solaire & Simulateur d'extension PV (+Sud / +Est / +Ouest) :** constat de l'existant via capteur PV optionnel (`solar_production_entity`, autoconsommation & autoproduction réelles), simulation d'ajout de panneaux par orientation calibrée heure par heure sur votre historique météo, calcul de ROI / LCOE, courbe solaire & batterie 24 h vs charge foyer, et duel automatique des orientations (`100 % Sud` vs `50/50 Est-Ouest` vs `100 % Est` vs `100 % Ouest`).
+  - **Suggestions intelligentes & Optimiseur Pareto :** base de référence des prix France vérifiés (**Dealabs, Solarchoc, MaterFrance, UpWatt, Marstek, Zendure** en 3 grilles : Bons plans / Marché FR / Pose Pro), sélection Oui/Non des leviers acceptés (forfait, panneaux, batterie), démonstration mathématique complète (**VAN**, **TRI**, **ROI matériel marginal**, décomposition algébrique exacte et frontière de Pareto).
 - **Détecteur d'anomalies de veille & appareils :** suivi mensuel du **talon nocturne (P10 01h–05h)**, alerte si dérive > +15 %, détection 30 j glissants (+2,5σ) par poste et publication `binary_sensor.tariff_optimizer_consumption_anomaly` dans HA.
 - **Optimisation de la puissance souscrite (6 / 9 / 12 / 15 kVA)** avec % de pics écrêtables par délestage VE / chauffage.
 - **Catalogue tarifaire déclaratif en YAML** éditable en direct depuis l'interface.
+
+## Indicateurs économiques (VAN, TRI, ROI matériel, Pareto)
+
+- **VAN (Valeur Actuelle Nette, en €)** : mesure le **gain net réel en euros d'aujourd'hui** généré sur l'horizon choisi (5, 10 ou 15 ans), après déduction de l'investissement initial $I_0$ et actualisation des économies futures au taux $r$ (défaut `3 %/an`, équivalent au rendement d'un placement sans risque type Livret A), en intégrant l'inflation de l'électricité (+2 %/an) et la dégradation physique (PV −0,5 %/an, batterie −1,5 %/an) :
+  $$\text{VAN} = -I_0 + \sum_{t=1}^{H} \frac{G_t}{(1 + r)^t}$$
+  - **VAN > 0 €** : le projet est rentable et bat un placement à $r\,\%$/an.
+  - **VAN < 0 €** : le projet ne rembourse pas son coût d'achat + le coût d'opportunité du capital sur l'horizon choisi.
+- **TRI (Taux de Rentabilité Interne, en %/an)** : rendement annuel équivalent du capital investi dans le matériel (directement comparable au taux d'un livret ou d'un placement).
+- **ROI matériel (marginal)** : temps d'amortissement calculé uniquement sur le **gain additionnel du matériel** par rapport au meilleur abonnement gratuit (0 €), afin qu'un changement de forfait avantageux ne masque jamais un équipement déficitaire.
+- **Frontière de Pareto** : ensemble des compromis non-dominés (aucune autre combinaison n'est à la fois moins chère à l'achat et supérieure en VAN).
 
 ## Architecture
 
@@ -71,7 +82,8 @@ flowchart LR
     MED["MyElectricalData / Linky<br/>(30 min + cache)"] --> Client
     CSV["Export CSV Enedis<br/>(30 min)"] --> Client
     Tempo["api-couleur-tempo.fr<br/>(+ cache local)"] --> Client
-    YAML["tariffs/*.yaml"] --> Engine["simulator.py + anomalies.py<br/>(Tarifs · What-If · Batterie · kVA · Veilles)"]
+    YAML["tariffs/*.yaml"] --> Engine["simulator.py + advisor.py + anomalies.py<br/>(Tarifs · What-If · Solaire · Batterie · Pareto)"]
+    Catalog["market_catalog.py<br/>(Prix FR vérifiés)"] --> Engine
     Client --> Engine
     Engine --> API["FastAPI (main.py)"]
     API --> UI["SPA Ingress<br/>(HTML/CSS/JS + SVG hors-ligne)"]
@@ -87,8 +99,8 @@ ha-tariff-optimizer/
 │   ├── DOCS.md / README.md               # Documentation intégrée HA
 │   ├── requirements.txt
 │   ├── tariffs/default_tariffs.yaml      # Grilles tarifaires TTC éditables
-│   └── app/                              # Backend FastAPI + Frontend SPA hors-ligne
-└── tests/test_simulator.py               # Suite de tests pytest (15 tests)
+│   └── app/                              # Backend FastAPI + Moteur Pareto + Frontend SPA
+└── tests/test_simulator.py               # Suite de tests pytest (28 tests)
 ```
 
 ## Développement local & Tests
