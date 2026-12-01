@@ -948,6 +948,15 @@
             <div>
               <h3 class="sub-heading">Connecteur MyElectricalData / Linky (courbe 30 min)</h3>
               <p class="field-hint" style="margin-bottom: 10px;">Récupère automatiquement votre courbe de charge Enedis au pas de 30 min (avec cache local incrémental) pour un calcul exact des créneaux HC en demi-heure (ex. 22h30–06h30).</p>
+              <details class="advanced-box" style="margin-bottom: 12px;">
+                <summary>Comment créer ou renouveler votre token MyElectricalData ? (valable 1 an)</summary>
+                <ol class="field-hint" style="margin: 8px 0 4px 18px; padding: 0; line-height: 1.55;">
+                  <li>Rendez-vous sur <a href="https://www.myelectricaldata.fr/" target="_blank" rel="noopener noreferrer"><strong>myelectricaldata.fr</strong></a> et cliquez en bas de page sur <em>« Faire la demande de consentement »</em> / <em>« J'accède à mon espace client Enedis »</em>.</li>
+                  <li>Connectez-vous à votre compte Enedis, validez le partage pour votre compteur Linky (PRM 14 chiffres) : MyElectricalData affiche alors votre <strong>token personnel (54 caractères)</strong>.</li>
+                  <li>Sur votre <a href="https://mon-compte-particulier.enedis.fr/" target="_blank" rel="noopener noreferrer"><strong>espace client Enedis</strong></a>, vérifiez que la <em>« collecte de consommation horaire »</em> est bien activée (à réactiver 1 fois par an).</li>
+                  <li>En cas d'erreur <strong>HTTP 403</strong>, le token a généralement expiré (validité 1 an) : refaites l'étape 1 pour en générer un nouveau. Voir la <a href="https://www.myelectricaldata.fr/documentation/" target="_blank" rel="noopener noreferrer">documentation officielle</a> et les <a href="https://www.myelectricaldata.fr/error_code/" target="_blank" rel="noopener noreferrer">codes d'erreur</a>.</li>
+                </ol>
+              </details>
               <div class="control-row-2">
                 <div class="control-group">
                   <label class="field-label" for="cfg-med-prm">PRM / PDL Linky (14 chiffres)</label>
@@ -955,9 +964,13 @@
                 </div>
                 <div class="control-group">
                   <label class="field-label" for="cfg-med-token">Token MyElectricalData</label>
-                  <input type="password" id="cfg-med-token" class="text-input" placeholder="Jeton API MyElectricalData" />
+                  <input type="password" id="cfg-med-token" class="text-input" placeholder="Jeton API MyElectricalData (54 car.)" />
                 </div>
               </div>
+              <label class="checkbox-row" for="cfg-med-cache">
+                <input type="checkbox" id="cfg-med-cache" checked />
+                <span>Utiliser le cache passerelle MyElectricalData (<code>/cache/</code> · 500 appels/jour au lieu de 50, recommandé pour 365 j)</span>
+              </label>
               <label class="checkbox-row" for="cfg-med-prod">
                 <input type="checkbox" id="cfg-med-prod" checked />
                 <span>Inclure la courbe d'injection solaire Linky (production)</span>
@@ -967,6 +980,7 @@
                 <span>Fusionner avec les sous-compteurs Home Assistant (VE, chauffage, congélateur)</span>
               </label>
               <div class="btn-row" style="margin-top: 10px;">
+                <button type="button" class="btn btn-secondary" id="btn-med-test">Tester le token</button>
                 <button type="button" class="btn btn-primary" id="btn-med-sync">Synchroniser Linky (30 min)</button>
                 <button type="button" class="btn btn-text" id="btn-med-clear">Vider le cache local</button>
               </div>

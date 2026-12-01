@@ -1536,6 +1536,7 @@
     $("cfg-days").value = cfg.days_history || 365;
     $("cfg-med-prm").value = cfg.med_prm || "";
     $("cfg-med-token").value = cfg.med_token || "";
+    $("cfg-med-cache").checked = cfg.med_use_gateway_cache !== false;
     $("cfg-med-prod").checked = cfg.med_include_production !== false;
     $("cfg-med-merge").checked = cfg.med_merge_ha_submeters !== false;
 
@@ -1588,6 +1589,7 @@
       publish_ha_sensors: false,
       med_prm: $("cfg-med-prm").value.trim(),
       med_token: $("cfg-med-token").value.trim(),
+      med_use_gateway_cache: Boolean($("cfg-med-cache").checked),
       med_include_production: Boolean($("cfg-med-prod").checked),
       med_merge_ha_submeters: Boolean($("cfg-med-merge").checked),
     };
@@ -1784,7 +1786,22 @@
       await runSimulationNow();
     });
 
-    // MyElectricalData / Linky 30-min Sync
+    // MyElectricalData / Linky 30-min Test & Sync
+    $("btn-med-test").addEventListener("click", async () => {
+      setFeedback("med-feedback", "Vérification du PRM et du token auprès de MyElectricalData...");
+      try {
+        const cfg = readConfigForm();
+        const res = await api("/med/test", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(cfg),
+        });
+        setFeedback("med-feedback", res.message, !res.valid);
+      } catch (err) {
+        setFeedback("med-feedback", err.message, true);
+      }
+    });
+
     $("btn-med-sync").addEventListener("click", async () => {
       setFeedback("med-feedback", "Synchronisation Linky 30 min (par blocs de 7 jours + cache incrémental)...");
       try {

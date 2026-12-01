@@ -667,5 +667,46 @@ def test_frontend_html_ids_and_tooltip_bindings():
     assert "function bindTooltips(" in js
 
 
+def test_myelectricaldata_test_access_and_bearer_strip(tmp_path: Path):
+    import httpx
+    from app.myelectricaldata import MyElectricalDataClient
+
+    seen_auth: list[str] = []
+    seen_paths: list[str] = []
+
+    def ok_handler(request: httpx.Request) -> httpx.Response:
+        seen_auth.append(request.headers.get("Authorization", ""))
+        seen_paths.append(request.url.path)
+        return httpx.Response(200, json={"consent_expiration_date": "2027-06-01"})
+
+    med_ok = MyElectricalDataClient(
+        prm="12345678901234",
+        token="Bearer my-raw-token-54",
+        data_dir=tmp_path,
+        transport=httpx.MockTransport(ok_handler),
+    )
+    res_ok = asyncio.run(med_ok.test_access())
+    assert res_ok["valid"] is True
+    assert "2027-06-01" in res_ok["message"]
+    assert seen_auth == ["my-raw-token-54"]
+    assert seen_paths == ["/valid_access/12345678901234/"]
+
+    def err_handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(403, json={"description": "Token expired"})
+
+    med_err = MyElectricalDataClient(
+        prm="12345678901234",
+        token="expired-token",
+        data_dir=tmp_path,
+        transport=httpx.MockTransport(err_handler),
+    )
+    res_err = asyncio.run(med_err.test_access())
+    assert res_err["valid"] is False
+    assert res_err["status_code"] == 403
+    assert "Token expired" in res_err["message"]
+    assert "myelectricaldata.fr" in res_err["message"]
+
+
+
 
 

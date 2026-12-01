@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.3
+- **MyElectricalData / Linky fiabilisé** : support du cache passerelle `/cache/` activé par défaut (quota porté de 50 à 500 appels/jour, indispensable pour synchroniser 365 jours), suivi des redirections HTTP, nettoyage automatique d'un préfixe `Bearer `, sauvegarde incrémentale du cache même en cas d'interruption, et remontée du détail d'erreur exact renvoyé par l'API.
+- **Guide & testeur de token intégré** : ajout du bouton **Tester le token** (`/valid_access/{prm}/`) et d'un guide pas-à-pas avec les liens officiels (`myelectricaldata.fr`, espace client Enedis, documentation et codes d'erreur).
+
 ## 1.2.2
 - **Correctif onglet Solaire & Extension** : correction d'un appel `attachTooltip` → `bindTooltips` dans `renderSolarHourlyChart` / `renderSolarMonthlyChart` qui interrompait le rendu du graphique solaire mensuel, du duel des orientations et des infobulles interactives.
 

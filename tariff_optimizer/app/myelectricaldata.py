@@ -37,7 +37,11 @@ class MyElectricalDataClient:
         transport: Optional[httpx.AsyncBaseTransport] = None,
     ) -> None:
         self.prm = "".join(ch for ch in prm.strip() if ch.isdigit())
-        self.token = token.strip()
+        cleaned_token = token.strip()
+        # MyElectricalData expects the raw token in Authorization (no "Bearer " prefix)
+        if cleaned_token.lower().startswith("bearer "):
+            cleaned_token = cleaned_token[7:].strip()
+        self.token = cleaned_token
         self.base_url = base_url.rstrip("/")
         self.data_dir = data_dir
         self.transport = transport
@@ -50,6 +54,71 @@ class MyElectricalDataClient:
             )
         if not self.token:
             raise ValueError("Token d'authentification MyElectricalData manquant.")
+
+    @staticmethod
+    def _extract_error_detail(resp: httpx.Response) -> str:
+        try:
+            payload = resp.json()
+            if isinstance(payload, dict):
+                for key in ("description", "detail", "message", "error", "tag"):
+                    val = payload.get(key)
+                    if val:
+                        return str(val)
+        except Exception:
+            pass
+        text = (resp.text or "").strip()
+        return text[:180] if text and not text.startswith("<") else ""
+
+    async def test_access(self) -> Dict[str, Any]:
+        """
+        Tests PRM + token + Enedis consent against MyElectricalData's official /valid_access/<prm>/ endpoint.
+        """
+        self._validate()
+        client_kwargs: Dict[str, Any] = {"timeout": 15.0, "follow_redirects": True}
+        if self.transport is not None:
+            client_kwargs["transport"] = self.transport
+
+        url = f"{self.base_url}/valid_access/{self.prm}/"
+        async with httpx.AsyncClient(**client_kwargs) as client:
+            resp = await client.get(url, headers={"Authorization": self.token})
+
+        if resp.status_code == 200:
+            detail_msg = "Accès MyElectricalData valide !"
+            try:
+                data = resp.json()
+                if isinstance(data, dict):
+                    exp = data.get("consent_expiration_date") or data.get("expiration_date")
+                    if exp:
+                        detail_msg = f"Accès MyElectricalData valide (consentement jusqu'au {exp})."
+            except Exception:
+                pass
+            return {"valid": True, "status_code": 200, "message": detail_msg}
+
+        api_detail = self._extract_error_detail(resp)
+        suffix = f" ({api_detail})" if api_detail else ""
+        if resp.status_code in (401, 403):
+            return {
+                "valid": False,
+                "status_code": resp.status_code,
+                "message": (
+                    f"Accès refusé (HTTP {resp.status_code}){suffix}. "
+                    "Un token MyElectricalData expire au bout d'1 an : renouvelez votre consentement Enedis sur https://www.myelectricaldata.fr/ pour générer un nouveau token."
+                ),
+            }
+        if resp.status_code == 429:
+            return {
+                "valid": False,
+                "status_code": 429,
+                "message": (
+                    f"Quota journalier MyElectricalData atteint (HTTP 429){suffix}. "
+                    "Activez le cache passerelle (/cache/, 500 appels/jour) ou réessayez demain."
+                ),
+            }
+        return {
+            "valid": False,
+            "status_code": resp.status_code,
+            "message": f"Réponse inattendue de MyElectricalData (HTTP {resp.status_code}){suffix}.",
+        }
 
     def _load_cache(self) -> Dict[str, Dict[str, Dict[str, float]]]:
         """
@@ -87,6 +156,7 @@ class MyElectricalDataClient:
         tempo_service: TempoCalendarService,
         include_production: bool = True,
         end_date: Optional[date] = None,
+        use_gateway_cache: bool = True,
     ) -> Tuple[List[HourlyRecord], Dict[str, int]]:
         """
         Fetches 30-min Linky load curve for the requested window using incremental caching.
@@ -108,54 +178,65 @@ class MyElectricalDataClient:
             else []
         )
 
-        client_kwargs: Dict[str, Any] = {"timeout": 15.0}
+        # /cache/ raises MyElectricalData daily quota from 50 to 500 calls/day (essential for 365d sync)
+        cache_suffix = "/cache/" if use_gateway_cache else ""
+
+        client_kwargs: Dict[str, Any] = {"timeout": 20.0, "follow_redirects": True}
         if self.transport is not None:
             client_kwargs["transport"] = self.transport
 
-        async with httpx.AsyncClient(**client_kwargs) as client:
-            if missing_cons_dates:
-                chunks = _group_dates_into_chunks(missing_cons_dates, MAX_CHUNK_DAYS)
-                for c_start, c_end in chunks:
-                    # Enedis end parameter is exclusive -> pass c_end + 1 day
-                    api_end = c_end + timedelta(days=1)
-                    url = (
-                        f"{self.base_url}/consumption_load_curve/{self.prm}"
-                        f"/start/{c_start.isoformat()}/end/{api_end.isoformat()}/"
-                    )
-                    resp = await client.get(url, headers={"Authorization": self.token})
-                    api_calls += 1
-                    if resp.status_code == 401 or resp.status_code == 403:
-                        raise ValueError(
-                            "Accès refusé par MyElectricalData (HTTP "
-                            f"{resp.status_code}). Vérifiez votre PRM, votre token et le consentement Enedis."
+        try:
+            async with httpx.AsyncClient(**client_kwargs) as client:
+                if missing_cons_dates:
+                    chunks = _group_dates_into_chunks(missing_cons_dates, MAX_CHUNK_DAYS)
+                    for c_start, c_end in chunks:
+                        # Enedis end parameter is exclusive -> pass c_end + 1 day
+                        api_end = c_end + timedelta(days=1)
+                        url = (
+                            f"{self.base_url}/consumption_load_curve/{self.prm}"
+                            f"/start/{c_start.isoformat()}/end/{api_end.isoformat()}{cache_suffix}"
                         )
-                    if resp.status_code == 200:
-                        parsed = _parse_med_interval_reading(resp.json())
-                        self._merge_into_cache(cache["consumption"], parsed, c_start, c_end)
-                        days_fetched += (c_end - c_start).days + 1
-                    elif resp.status_code != 404:
-                        resp.raise_for_status()
+                        resp = await client.get(url, headers={"Authorization": self.token})
+                        api_calls += 1
+                        if resp.status_code in (401, 403):
+                            detail = self._extract_error_detail(resp)
+                            extra = f" — {detail}" if detail else ""
+                            raise ValueError(
+                                f"Accès refusé par MyElectricalData (HTTP {resp.status_code}{extra}). "
+                                "Votre token a probablement expiré (validité 1 an) ou le consentement Enedis est à renouveler sur https://www.myelectricaldata.fr/."
+                            )
+                        if resp.status_code == 429:
+                            raise ValueError(
+                                "Quota journalier MyElectricalData atteint (HTTP 429). "
+                                "Les jours déjà récupérés ont été mis en cache localement : réessayez avec le cache passerelle (/cache/, 500 appels/jour) ou demain."
+                            )
+                        if resp.status_code == 200:
+                            parsed = _parse_med_interval_reading(resp.json())
+                            self._merge_into_cache(cache["consumption"], parsed, c_start, c_end)
+                            days_fetched += (c_end - c_start).days + 1
+                        elif resp.status_code != 404:
+                            resp.raise_for_status()
 
-            if include_production and missing_prod_dates:
-                chunks = _group_dates_into_chunks(missing_prod_dates, MAX_CHUNK_DAYS)
-                for c_start, c_end in chunks:
-                    api_end = c_end + timedelta(days=1)
-                    url = (
-                        f"{self.base_url}/production_load_curve/{self.prm}"
-                        f"/start/{c_start.isoformat()}/end/{api_end.isoformat()}/"
-                    )
-                    resp = await client.get(url, headers={"Authorization": self.token})
-                    api_calls += 1
-                    if resp.status_code == 200:
-                        parsed = _parse_med_interval_reading(resp.json())
-                        self._merge_into_cache(cache["production"], parsed, c_start, c_end)
-                    elif resp.status_code in (400, 403, 404):
-                        # Production contract not enabled on this PRM -> stop querying production
-                        logger.info("Production load curve unavailable on MED (HTTP %s); skipping.", resp.status_code)
-                        break
-
-        if api_calls > 0:
-            self._save_cache(cache)
+                if include_production and missing_prod_dates:
+                    chunks = _group_dates_into_chunks(missing_prod_dates, MAX_CHUNK_DAYS)
+                    for c_start, c_end in chunks:
+                        api_end = c_end + timedelta(days=1)
+                        url = (
+                            f"{self.base_url}/production_load_curve/{self.prm}"
+                            f"/start/{c_start.isoformat()}/end/{api_end.isoformat()}{cache_suffix}"
+                        )
+                        resp = await client.get(url, headers={"Authorization": self.token})
+                        api_calls += 1
+                        if resp.status_code == 200:
+                            parsed = _parse_med_interval_reading(resp.json())
+                            self._merge_into_cache(cache["production"], parsed, c_start, c_end)
+                        elif resp.status_code in (400, 403, 404, 429):
+                            # Production contract not enabled on this PRM (or quota hit) -> stop querying production
+                            logger.info("Production load curve unavailable on MED (HTTP %s); skipping.", resp.status_code)
+                            break
+        finally:
+            if days_fetched > 0 or api_calls > 0:
+                self._save_cache(cache)
 
         # Build sorted 30-min interval map over [effective_start, effective_end]
         cons_by_ts: Dict[datetime, float] = {}
