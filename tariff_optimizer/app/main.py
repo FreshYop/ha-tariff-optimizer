@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 from pathlib import Path
 from typing import List, Optional
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -33,6 +34,13 @@ DATA_DIR = Path(os.environ.get("DATA_DIR", str(APP_DIR.parent / ".data")))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 
 
+def _asset_hash(filename: str) -> str:
+    path = STATIC_DIR / filename
+    if not path.exists():
+        return "0"
+    return hashlib.sha256(path.read_bytes()).hexdigest()[:10]
+
+
 class AppState:
     def __init__(self) -> None:
         self.config: HAConfig = load_ha_config(DATA_DIR)
@@ -47,9 +55,21 @@ state = AppState()
 
 app = FastAPI(
     title="Home Assistant Tariff Optimizer",
-    version="1.3.0",
+    version="1.3.1",
     description="Comparateur rétrospectif d'abonnements électriques & simulateur What-If pour Home Assistant.",
 )
+
+
+@app.middleware("http")
+async def static_cache_control(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith("/static/"):
+        if "v" in request.query_params:
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        else:
+            response.headers["Cache-Control"] = "no-cache, must-revalidate"
+    return response
+
 
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
@@ -59,8 +79,16 @@ class TariffsUpdateRequest(BaseModel):
 
 
 @app.get("/", include_in_schema=False)
-async def index() -> FileResponse:
-    return FileResponse(STATIC_DIR / "index.html")
+async def index() -> HTMLResponse:
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    css_v = _asset_hash("styles.css")
+    js_v = _asset_hash("app.js")
+    html = html.replace("./static/styles.css", f"./static/styles.css?v={css_v}")
+    html = html.replace("./static/app.js", f"./static/app.js?v={js_v}")
+    return HTMLResponse(
+        content=html,
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+    )
 
 
 @app.get("/api/status")

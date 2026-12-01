@@ -654,17 +654,100 @@ def test_fastapi_endpoints_end_to_end():
 
 
 def test_frontend_html_ids_and_tooltip_bindings():
+    import json
     import re
+    import shutil
+    import subprocess
 
     static_dir = Path(__file__).resolve().parent.parent / "tariff_optimizer" / "app" / "static"
     html = (static_dir / "index.html").read_text(encoding="utf-8")
     js = (static_dir / "app.js").read_text(encoding="utf-8")
 
     html_ids = set(re.findall(r'id="([^"]+)"', html))
-    js_ids = set(re.findall(r'\$\("([^"]+)"\)', js))
-    assert js_ids - html_ids == set(), f"Missing HTML IDs referenced in app.js: {sorted(js_ids - html_ids)}"
+    js_direct_ids = set(re.findall(r'\$\("([^"]+)"\)', js))
+    js_feedback_ids = set(re.findall(r'setFeedback\("([^"]+)"', js))
+    js_spec_ids = set(re.findall(r'\{\s*id:\s*"([^"]+)"', js))
+
+    # Extract all string literals inside reactiveIds = [ ... ]
+    reactive_match = re.search(r"const\s+reactiveIds\s*=\s*\[(.*?)\];", js, re.DOTALL)
+    assert reactive_match is not None
+    js_reactive_ids = set(re.findall(r'"([^"]+)"', reactive_match.group(1)))
+
+    all_js_ids = js_direct_ids | js_feedback_ids | js_spec_ids | js_reactive_ids
+    assert all_js_ids - html_ids == set(), f"Missing HTML IDs referenced in app.js: {sorted(all_js_ids - html_ids)}"
     assert "attachTooltip(" not in js
     assert "function bindTooltips(" in js
+
+    # Execute app.js bootstrap in Node.js against the real IDs from index.html to guarantee
+    # bindEvents()/initTabs() never hit `Cannot read properties of null (reading 'addEventListener')`
+    if shutil.which("node"):
+        harness = f"""
+const fs = require('fs');
+const ids = new Set({json.dumps(sorted(html_ids))});
+const makeEl = (id) => ({{
+  id,
+  value: '',
+  checked: false,
+  textContent: '',
+  innerHTML: '',
+  title: '',
+  className: '',
+  open: false,
+  dataset: {{}},
+  style: {{}},
+  files: [],
+  classList: {{ toggle() {{}}, add() {{}}, remove() {{}} }},
+  setAttribute() {{}},
+  addEventListener() {{}},
+  querySelectorAll() {{ return []; }},
+  closest() {{ return null; }},
+}});
+const cache = new Map();
+global.document = {{
+  getElementById(id) {{
+    if (!ids.has(id)) return null;
+    if (!cache.has(id)) cache.set(id, makeEl(id));
+    return cache.get(id);
+  }},
+  querySelectorAll() {{ return []; }},
+  createElement() {{ return makeEl(''); }},
+}};
+global.window = {{ innerWidth: 1440, innerHeight: 900 }};
+global.fetch = () => new Promise(() => {{}});
+const origErr = console.error;
+console.error = (...args) => {{ origErr(...args); process.exitCode = 1; }};
+const code = fs.readFileSync({json.dumps(str(static_dir / "app.js"))}, 'utf8');
+eval(code);
+"""
+        proc = subprocess.run(
+            ["node", "-e", harness],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        assert proc.returncode == 0 and proc.stderr == "", f"app.js bootstrap failed in DOM harness:\n{proc.stderr}"
+
+
+def test_index_html_cache_busting_and_static_headers():
+    import re
+
+    client = TestClient(app)
+    r = client.get("/")
+    assert r.status_code == 200
+    assert "no-store" in r.headers.get("cache-control", "")
+    m_js = re.search(r'\./static/app\.js\?v=([0-9a-f]{10})', r.text)
+    m_css = re.search(r'\./static/styles\.css\?v=([0-9a-f]{10})', r.text)
+    assert m_js is not None, "index.html must inject content-hash ?v= on app.js"
+    assert m_css is not None, "index.html must inject content-hash ?v= on styles.css"
+
+    r_js = client.get(f"/static/app.js?v={m_js.group(1)}")
+    assert r_js.status_code == 200
+    assert "immutable" in r_js.headers.get("cache-control", "")
+
+    r_js_unversioned = client.get("/static/app.js")
+    assert r_js_unversioned.status_code == 200
+    assert "no-cache" in r_js_unversioned.headers.get("cache-control", "")
 
 
 def test_myelectricaldata_test_access_and_bearer_strip(tmp_path: Path):
