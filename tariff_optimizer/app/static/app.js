@@ -77,8 +77,10 @@
     });
     if (state.simulation) {
       if (target === "compare") renderMonthlyChart(state.simulation);
-      if (target === "solar") renderSolarTab(state.simulation);
-      if (target === "battery") renderBatteryTab(state.simulation);
+      if (target === "solar") {
+        renderSolarTab(state.simulation);
+        renderBatteryTab(state.simulation);
+      }
       if (target === "appliances") {
         renderHourlyChart(state.simulation);
         renderAnomaliesTab(state.simulation);
@@ -105,7 +107,7 @@
       battery_price_eur: parseFloat($("inp-battery-price").value) || 0,
       battery_lifespan_years: parseInt($("inp-battery-life").value, 10) || 12,
       battery_roundtrip_eff: 0.9,
-      battery_max_power_kw: 3.0,
+      battery_max_power_kw: parseFloat($("inp-battery-power").value) || 3.0,
       battery_grid_arbitrage: Boolean($("inp-battery-arb").checked),
       solar_mode: $("sel-solar-mode").value || "oa_sell",
       solar_export_price_eur: parseFloat($("inp-oa-price").value) || 0.1,
@@ -223,31 +225,35 @@
       `Injection solaire : ${fmtNum(sim.solar_summary.total_export_kwh)} kWh · VE : ${fmtNum(sim.dataset.total_ev_kwh)} kWh`;
 
     const bat = sim.battery_analysis;
-    const miniRoi = $("battery-mini-roi");
-    if (bat) {
-      miniRoi.classList.remove("hidden");
-      const pbTxt = bat.payback_years !== null ? `${fmtNum(bat.payback_years, 1)} ans` : "Non amorti";
-      $("battery-roi-summary").innerHTML =
-        `<strong>${bat.annual_net_savings_eur >= 0 ? "+" : ""}${fmtEur(bat.annual_net_savings_eur)}/an</strong> · ROI <strong>${pbTxt}</strong>`;
-      $("battery-feedback").textContent =
-        `${fmtNum(bat.total_discharged_kwh)} kWh restitués/an · ${fmtNum(bat.equivalent_full_cycles_per_year, 0)} cycles/an.`;
-    } else {
-      miniRoi.classList.add("hidden");
-      $("battery-feedback").textContent = "Rendement A/R 90 %, puissance max 3 kW.";
-    }
-
     const sa = sim.solar_analysis;
+    const hasAddedPv = Boolean(sa && sa.added_total_kwp > 0.01);
+    const hasBat = Boolean(bat);
     const solMini = $("solar-mini-roi");
     const solCta = $("solar-mini-cta");
-    if (sa && sa.added_total_kwp > 0.01) {
+
+    if (hasAddedPv || hasBat) {
       solMini.classList.remove("hidden");
       solCta.classList.add("hidden");
-      const pbTxt = sa.payback_years !== null ? `${fmtNum(sa.payback_years, 1)} ans` : "—";
+      const parts = [];
+      if (hasAddedPv) parts.push(`+${fmtNum(sa.added_total_kwp, 1)} kWc`);
+      if (hasBat) parts.push(`Bat. ${fmtNum(bat.capacity_kwh, 0)} kWh`);
+      const gain = sa ? sa.combined_annual_net_savings_eur : bat.annual_net_savings_eur;
+      const pb = sa ? sa.combined_payback_years : bat.payback_years;
+      const pbTxt = pb !== null ? `${fmtNum(pb, 1)} ans` : "—";
       $("solar-roi-summary").innerHTML =
-        `<strong>+${fmtNum(sa.added_total_kwp, 1)} kWc</strong> · +${fmtEur(sa.annual_net_savings_eur)}/an · ROI <strong>${pbTxt}</strong>`;
+        `<strong>${parts.join(" + ")}</strong> · +${fmtEur(gain)}/an · ROI <strong>${pbTxt}</strong>`;
+      if (hasBat) {
+        $("battery-feedback").textContent =
+          `Batterie : ${fmtNum(bat.solar_surplus_capture_pct, 0)} % du surplus solaire capté (${fmtNum(bat.total_discharged_kwh)} kWh restitués/an).`;
+      } else {
+        $("battery-feedback").textContent =
+          `Extension active (+${fmtNum(sa.added_prod_kwh, 0)} kWh/an) · ajoutez une batterie dans Solaire & Batterie.`;
+      }
     } else {
       solMini.classList.add("hidden");
       solCta.classList.remove("hidden");
+      $("battery-feedback").textContent =
+        "Configurez votre extension solaire et votre batterie dans l'onglet Solaire & Batterie.";
     }
   }
 
@@ -922,28 +928,44 @@
     bindTooltips(container);
   }
 
-  /* ------------------ Tab 3: Battery & Amortization ------------------ */
+  /* ------------------ Step 3 (in Solar Tab): Battery & Solar Surplus ------------------ */
   function renderBatteryTab(sim) {
     const bat = sim.battery_analysis;
-    const emptyEl = $("battery-empty-state");
+    const sa = sim.solar_analysis;
     const activeEl = $("battery-active-content");
+    const combinedBanner = $("solar-bat-combined-banner");
+
+    // Combined PV extension + Battery banner when both are active
+    if (combinedBanner && sa && sa.added_total_kwp > 0.01 && bat) {
+      combinedBanner.classList.remove("hidden");
+      const pbTxt = sa.combined_payback_years !== null ? `${fmtNum(sa.combined_payback_years, 1)} ans` : "Non amorti";
+      const hasFullEx = Boolean(sa.has_production_sensor || sa.existing_prod_is_estimated);
+      const ratesTxt = hasFullEx
+        ? ` · Autoconso globale <strong>${fmtNum(sa.existing_self_consumption_rate_pct, 1)} % → ${fmtNum(sa.new_self_consumption_rate_pct, 1)} %</strong> · Autoprod <strong>${fmtNum(sa.existing_autoproduction_rate_pct, 1)} % → ${fmtNum(sa.new_autoproduction_rate_pct, 1)} %</strong>`
+        : "";
+      $("solar-bat-combined-text").innerHTML =
+        `<strong>Bilan combiné (+${fmtNum(sa.added_total_kwp, 1)} kWc + Batterie ${fmtNum(bat.capacity_kwh, 0)} kWh) :</strong> ` +
+        `Investissement <strong>${fmtEur(sa.combined_investment_eur)}</strong> · Gain net combiné <strong>+${fmtEurExact(sa.combined_annual_net_savings_eur)}/an</strong> · ROI combiné <strong>${pbTxt}</strong>${ratesTxt}`;
+    } else if (combinedBanner) {
+      combinedBanner.classList.add("hidden");
+    }
 
     if (!bat) {
-      emptyEl.classList.remove("hidden");
       activeEl.classList.add("hidden");
       return;
     }
 
-    emptyEl.classList.add("hidden");
     activeEl.classList.remove("hidden");
 
     const modeTxt = bat.grid_arbitrage_enabled
-      ? "Solaire + Arbitrage réseau HC → HP/Rouge"
-      : "Autoconsommation solaire pure";
+      ? "Surplus solaire + Arbitrage réseau HC → HP/Rouge"
+      : "100 % sur surplus solaire";
     $("bat-hdr-title").textContent =
-      `Batterie ${fmtNum(bat.capacity_kwh, 0)} kWh · ${fmtEur(bat.purchase_price_eur)} (${bat.lifespan_years} ans) — Référence : ${bat.reference_tariff_name}`;
+      `Batterie ${fmtNum(bat.capacity_kwh, 0)} kWh (${fmtNum(bat.max_power_kw, 1)} kW) · ${fmtEur(bat.purchase_price_eur)} (${bat.lifespan_years} ans) — Référence : ${bat.reference_tariff_name}`;
     $("bat-hdr-sub").textContent =
-      `${modeTxt} · Charge solaire ${fmtNum(bat.total_charged_solar_kwh)} kWh · Charge réseau ${fmtNum(bat.total_charged_grid_kwh)} kWh · Restitué ${fmtNum(bat.total_discharged_kwh)} kWh`;
+      `${modeTxt} · Surplus dispo ${fmtNum(bat.available_solar_surplus_kwh)} kWh → Chargé solaire ${fmtNum(bat.total_charged_solar_kwh)} kWh (${fmtNum(bat.solar_surplus_capture_pct, 0)} %)` +
+      (bat.total_charged_grid_kwh > 0.5 ? ` · Chargé réseau ${fmtNum(bat.total_charged_grid_kwh)} kWh` : "") +
+      ` · Restitué ${fmtNum(bat.total_discharged_kwh)} kWh`;
 
     const pbEl = $("bat-kpi-payback");
     if (bat.payback_years !== null) {
@@ -962,15 +984,19 @@
     $("bat-kpi-savings-detail").textContent =
       `Éco. réseau ${fmtEur(bat.annual_gross_import_savings_eur)} − Manque OA ${fmtEur(bat.annual_lost_export_revenue_eur)}`;
 
-    $("bat-kpi-lcos").textContent =
-      bat.lcos_eur_per_kwh !== null ? `${fmtNum(bat.lcos_eur_per_kwh, 3)} €/kWh` : "—";
+    $("bat-kpi-capture").textContent = `${fmtNum(bat.solar_surplus_capture_pct, 1)} % du surplus`;
+    const lcosTxt = bat.lcos_eur_per_kwh !== null ? `${fmtNum(bat.lcos_eur_per_kwh, 3)} €/kWh` : "—";
     const profCls = bat.net_profit_over_lifespan_eur >= 0 ? "text-emerald" : "text-crimson";
-    $("bat-kpi-profit").innerHTML =
-      `Bilan sur ${bat.lifespan_years} ans : <strong class="${profCls}">${fmtSignedEur(bat.net_profit_over_lifespan_eur)}</strong>`;
+    $("bat-kpi-lcos-profit").innerHTML =
+      `${fmtNum(bat.total_charged_solar_kwh, 0)} / ${fmtNum(bat.available_solar_surplus_kwh, 0)} kWh · LCOS <strong>${lcosTxt}</strong> · Bilan ${bat.lifespan_years} ans : <strong class="${profCls}">${fmtSignedEur(bat.net_profit_over_lifespan_eur)}</strong>`;
 
+    const hasFullEx = Boolean(sa && (sa.has_production_sensor || sa.existing_prod_is_estimated));
     $("bat-kpi-cycles").textContent = `${fmtNum(bat.equivalent_full_cycles_per_year, 0)} cycles/an`;
     $("bat-kpi-days").textContent =
-      `${bat.days_used} j actifs · ${bat.days_full_charge} j pleins (≥90%) · ${fmtNum(bat.projected_lifetime_cycles, 0)} cycles sur ${bat.lifespan_years} ans`;
+      `${bat.days_used} j actifs · ${bat.days_full_charge} j pleins (≥90%)` +
+      (hasFullEx
+        ? ` · Autoconso ${fmtNum(sa.new_self_consumption_rate_pct, 1)} % / Autoprod ${fmtNum(sa.new_autoproduction_rate_pct, 1)} %`
+        : ` · ${fmtNum(bat.projected_lifetime_cycles, 0)} cycles sur ${bat.lifespan_years} ans`);
 
     renderBatteryHourlyChart(bat);
     renderBatteryMonthlyChart(bat);
@@ -1615,6 +1641,7 @@
       "inp-gen-hc",
       "inp-battery",
       "inp-battery-price",
+      "inp-battery-power",
       "inp-battery-life",
       "inp-battery-arb",
       "inp-ex-south",
@@ -1634,7 +1661,6 @@
       $(id).addEventListener("change", scheduleSimulate);
     });
 
-    $("btn-goto-battery").addEventListener("click", () => switchTab("battery"));
     $("btn-goto-solar").addEventListener("click", () => switchTab("solar"));
     $("btn-goto-solar-cta").addEventListener("click", () => switchTab("solar"));
     $("btn-solar-setup-sensor").addEventListener("click", () => switchTab("settings"));
@@ -1654,6 +1680,7 @@
       btn.addEventListener("click", () => {
         $("inp-battery").value = btn.dataset.cap;
         $("inp-battery-price").value = btn.dataset.price;
+        if (btn.dataset.power) $("inp-battery-power").value = btn.dataset.power;
         scheduleSimulate();
       });
     });
@@ -1706,7 +1733,8 @@
       $("inp-heat-red").value = "0";
       $("inp-gen-hc").value = "0";
       $("inp-battery").value = "0";
-      $("inp-battery-price").value = "4500";
+      $("inp-battery-price").value = "2800";
+      $("inp-battery-power").value = "3.0";
       $("inp-battery-life").value = "12";
       $("inp-battery-arb").checked = false;
       $("sel-solar-mode").value = "oa_sell";

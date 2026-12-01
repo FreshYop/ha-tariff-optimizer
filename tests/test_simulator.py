@@ -707,6 +707,53 @@ def test_myelectricaldata_test_access_and_bearer_strip(tmp_path: Path):
     assert "myelectricaldata.fr" in res_err["message"]
 
 
+def test_battery_solar_surplus_capture_and_combined_pv_roi():
+    tariffs = _default_tariffs()
+    records = generate_realistic_demo_dataset(days=90, seed=19)
+
+    # 1. Battery alone on existing solar surplus boosts global self-consumption & autoproduction
+    no_bat = run_simulation(records, tariffs, WhatIfParams(solar_mode="none", battery_capacity_kwh=0))
+    bat_only = run_simulation(
+        records,
+        tariffs,
+        WhatIfParams(
+            solar_mode="none",
+            battery_capacity_kwh=5.0,
+            battery_price_eur=2800.0,
+            battery_max_power_kw=2.5,
+            battery_grid_arbitrage=False,
+        ),
+    )
+    assert bat_only.battery_analysis is not None
+    assert bat_only.solar_analysis is not None
+    assert bat_only.battery_analysis.available_solar_surplus_kwh > 0
+    assert 0 < bat_only.battery_analysis.solar_surplus_capture_pct <= 100.0
+    assert bat_only.battery_analysis.total_charged_grid_kwh == 0.0
+    assert bat_only.solar_analysis.new_self_consumption_rate_pct > no_bat.solar_analysis.existing_self_consumption_rate_pct
+    assert bat_only.solar_analysis.new_autoproduction_rate_pct > no_bat.solar_analysis.existing_autoproduction_rate_pct
+
+    # 2. Combined PV extension + Battery computes exact combined investment & ROI without double counting
+    combined = run_simulation(
+        records,
+        tariffs,
+        WhatIfParams(
+            solar_mode="none",
+            solar_add_east_kwp=0.8,
+            solar_add_west_kwp=0.8,
+            solar_add_price_eur=1800.0,
+            battery_capacity_kwh=5.0,
+            battery_price_eur=2800.0,
+            battery_max_power_kw=2.5,
+        ),
+    )
+    assert combined.solar_analysis is not None
+    assert combined.solar_analysis.combined_investment_eur == 4600.0
+    assert combined.solar_analysis.combined_annual_net_savings_eur > bat_only.battery_analysis.annual_net_savings_eur
+    assert combined.solar_analysis.combined_payback_years is not None
+    assert combined.solar_analysis.combined_payback_years > 0
+
+
+
 
 
 

@@ -995,6 +995,7 @@ def run_simulation(
         existing_configured_kwp=existing_configured_kwp,
         estimated_existing_kwp=estimated_existing_kwp,
         existing_prod_series=existing_prod_series,
+        battery_analysis=battery_analysis,
         added_south=added_south,
         added_east=added_east,
         added_west=added_west,
@@ -1187,6 +1188,13 @@ def _compute_battery_analysis(
             )
         )
 
+    available_solar_surplus = sum(h.grid_export for h in base_hours)
+    solar_capture_pct = (
+        min(100.0, (total_ch_solar / available_solar_surplus) * 100.0)
+        if available_solar_surplus > 1e-6
+        else 0.0
+    )
+
     return BatteryAnalysis(
         reference_tariff_id=ref_id,
         reference_tariff_name=reference_result.name,
@@ -1194,7 +1202,10 @@ def _compute_battery_analysis(
         purchase_price_eur=round(price, 2),
         lifespan_years=lifespan,
         roundtrip_eff=params.battery_roundtrip_eff,
+        max_power_kw=params.battery_max_power_kw,
         grid_arbitrage_enabled=params.battery_grid_arbitrage,
+        available_solar_surplus_kwh=round(available_solar_surplus, 1),
+        solar_surplus_capture_pct=round(solar_capture_pct, 1),
         total_charged_solar_kwh=round(total_ch_solar, 1),
         total_charged_grid_kwh=round(total_ch_grid, 1),
         total_discharged_kwh=round(total_dis, 1),
@@ -1232,6 +1243,7 @@ def _compute_solar_analysis(
     existing_configured_kwp: float,
     estimated_existing_kwp: float,
     existing_prod_series: List[float],
+    battery_analysis: Optional[BatteryAnalysis],
     added_south: List[float],
     added_east: List[float],
     added_west: List[float],
@@ -1356,13 +1368,68 @@ def _compute_solar_analysis(
         lcoe = None
         net_profit_life = 0.0
 
+    bat_solar_ch = battery_analysis.total_charged_solar_kwh if battery_analysis else 0.0
+    bat_dis = battery_analysis.total_discharged_kwh if battery_analysis else 0.0
+
     new_total_prod_kwh = existing_prod_kwh + added_prod_kwh
-    total_self_consumed = existing_self_consumed_kwh + added_self_consumed_kwh
-    new_sc_pct = (
-        (total_self_consumed / new_total_prod_kwh * 100.0) if new_total_prod_kwh > 1e-6 else 0.0
+    if has_full_existing:
+        if params.solar_mode == "virtual_battery":
+            final_export_kwh = max(
+                0.0,
+                ref_solar_metrics["virtual_battery_stored_kwh"]
+                - ref_solar_metrics["virtual_battery_drawn_kwh"],
+            )
+        else:
+            final_export_kwh = ref_solar_metrics["export_remaining_kwh"]
+        total_solar_consumed = max(0.0, min(new_total_prod_kwh, new_total_prod_kwh - final_export_kwh))
+        # Account for battery roundtrip losses on solar kWh stored in battery
+        solar_delivered_to_load = max(
+            0.0, total_solar_consumed - bat_solar_ch * (1.0 - params.battery_roundtrip_eff)
+        )
+        new_sc_pct = (
+            (total_solar_consumed / new_total_prod_kwh * 100.0) if new_total_prod_kwh > 1e-6 else 0.0
+        )
+        new_auto_pct = (
+            min(100.0, (solar_delivered_to_load / gross_load_kwh * 100.0))
+            if gross_load_kwh > 1e-6
+            else 0.0
+        )
+    else:
+        total_self_consumed = existing_self_consumed_kwh + added_self_consumed_kwh + bat_solar_ch
+        new_sc_pct = (
+            min(100.0, (total_self_consumed / new_total_prod_kwh * 100.0))
+            if new_total_prod_kwh > 1e-6
+            else 0.0
+        )
+        new_auto_pct = (
+            min(100.0, (total_self_consumed / gross_load_kwh * 100.0))
+            if gross_load_kwh > 1e-6
+            else 0.0
+        )
+
+    # Combined investment & net annual savings (added PV + battery without double counting)
+    has_added_pv = added_total_kwp > 1e-6
+    has_battery = params.battery_capacity_kwh > 1e-6 and battery_analysis is not None
+    combined_investment = (price if has_added_pv else 0.0) + (
+        params.battery_price_eur if has_battery else 0.0
     )
-    new_auto_pct = (
-        (total_self_consumed / gross_load_kwh * 100.0) if gross_load_kwh > 1e-6 else 0.0
+    if has_added_pv and has_battery:
+        no_pv_no_bat_params = params.model_copy(update={"battery_capacity_kwh": 0.0})
+        base_none_res, _, _, _ = _simulate_single_tariff(
+            raw_base_hours, ref_tariff, no_pv_no_bat_params, days_count
+        )
+        combined_annual_savings = (base_none_res.net_total_eur - reference_result.net_total_eur) * annual_scale
+    elif has_added_pv:
+        combined_annual_savings = annual_net_savings
+    elif has_battery and battery_analysis is not None:
+        combined_annual_savings = battery_analysis.annual_net_savings_eur
+    else:
+        combined_annual_savings = 0.0
+
+    combined_payback = (
+        round(combined_investment / combined_annual_savings, 1)
+        if (combined_investment > 0 and combined_annual_savings > 1.0)
+        else (0.0 if (combined_investment == 0 and (has_added_pv or has_battery)) else None)
     )
 
     # 3. 24-hour average solar curve (aggregated per day+hour for 30-min compatibility)
@@ -1549,6 +1616,11 @@ def _compute_solar_analysis(
         payback_years=payback,
         lcoe_eur_per_kwh=lcoe,
         net_profit_over_lifespan_eur=round(net_profit_life, 2),
+        battery_solar_charged_kwh=round(bat_solar_ch, 1),
+        battery_discharged_kwh=round(bat_dis, 1),
+        combined_investment_eur=round(combined_investment, 2),
+        combined_annual_net_savings_eur=round(combined_annual_savings, 2),
+        combined_payback_years=combined_payback,
         hourly_curve=hourly_curve,
         monthly_curve=monthly_curve,
         orientation_comparison=orientation_comparison,
