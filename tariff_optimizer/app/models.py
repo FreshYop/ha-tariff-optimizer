@@ -92,6 +92,7 @@ class HAConfig(BaseModel):
     med_base_url: str = "https://www.myelectricaldata.fr"
     med_include_production: bool = True
     med_merge_ha_submeters: bool = True
+    med_use_gateway_cache: bool = True
 
 
 class ApplianceBreakdown(BaseModel):

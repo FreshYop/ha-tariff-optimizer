@@ -47,7 +47,7 @@ state = AppState()
 
 app = FastAPI(
     title="Home Assistant Tariff Optimizer",
-    version="1.2.2",
+    version="1.2.3",
     description="Comparateur rétrospectif d'abonnements électriques & simulateur What-If pour Home Assistant.",
 )
 
@@ -173,6 +173,23 @@ async def sync_from_ha(cfg: Optional[HAConfig] = None):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.post("/api/med/test")
+async def test_myelectricaldata_access(cfg: Optional[HAConfig] = None):
+    effective = cfg or state.config
+    if effective.med_token == "••••••••":
+        effective.med_token = state.config.med_token
+    med_client = MyElectricalDataClient(
+        prm=effective.med_prm,
+        token=effective.med_token,
+        data_dir=DATA_DIR,
+        base_url=effective.med_base_url or "https://www.myelectricaldata.fr",
+    )
+    try:
+        return await med_client.test_access()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.post("/api/med/sync")
 async def sync_from_myelectricaldata(cfg: Optional[HAConfig] = None):
     effective = cfg or state.config
@@ -192,6 +209,7 @@ async def sync_from_myelectricaldata(cfg: Optional[HAConfig] = None):
             days_history=effective.days_history,
             tempo_service=state.tempo_service,
             include_production=effective.med_include_production,
+            use_gateway_cache=effective.med_use_gateway_cache,
         )
         merged_ha = False
         if effective.med_merge_ha_submeters:
